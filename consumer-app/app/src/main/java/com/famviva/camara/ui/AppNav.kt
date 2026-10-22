@@ -227,6 +227,9 @@ fun AppNav(
         factory = MainViewModel.Factory(
             drive, seenStore, offlineStore, clipListCache, batteryHistory, favoritesStore, catalogStore, thumbArchive,
             com.famviva.camara.data.CameraRegistryStore(LocalContext.current.applicationContext), tokenProvider,
+            LocalContext.current.applicationContext.let { app ->
+                { health -> com.famviva.camara.data.CameraConfigStore(app).followNvrHosts(health) }
+            },
         ),
     )
 

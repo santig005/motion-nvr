@@ -86,6 +86,42 @@ real IPC.
 **Latency budget unchanged for N=1**, and for N>1 the worst-case per-clip latency becomes "sum of the
 clips ahead of me in global finalize order," not "sum of every earlier camera's whole folder."
 
+### B1b. Stable device identity — survive a DHCP reshuffle (4 cameras + 4 plugs)
+
+The router (C-Data FD514GS1-R550) has **no DHCP reservation** feature, so after a Wi-Fi/router restart
+every device can re-lease a *different* IP. The system must map, with zero human help, **which IP is
+which camera** and **which plug reboots which camera**. Rule: **never key identity on IP.** Anchor each
+device to a stable ID and resolve its current IP at use time.
+
+- **Plugs — IP-independent.** `camera-power.py` identifies the plug by its **Tuya device ID**
+  (in `~/.camera-plug.json`); on connect failure it calls `find_device(dev_id)` (Tuya UDP broadcast
+  discovery on 6666/6667) to learn the plug's *current* IP, reconnects, and saves it back to the file.
+  N plugs each announce their own ID, so 4 plugs re-map themselves after a reshuffle. **Validated live
+  2026-09-30** on a real reshuffle (.22 → .3).
+- **Cameras — IP-independent since 2026-09-30 (INCIDENTS.md §11).** Implemented differently from the
+  MAC plan below: Android 13 denies Termux the ARP table (`ip neigh` → netlink bind denied;
+  `/proc/net/arp` → permission denied), so identity is the **per-camera RTSP credential** instead.
+  `camera-locate.py find` sweeps the /24 for port 554 and returns the single host whose authenticated
+  DESCRIBE succeeds; the watchdog's `relocate_camera` rewrites `camN.env` and restarts the session;
+  `status.json` publishes `cam_host` and the app's live view follows it. The text below is the
+  original analysis, kept for the reasoning:
+- **Cameras — NOT IP-independent (the gap, as of 2026-09-26).** `camN.env` hardcodes the camera's IP in
+  `RTSP_MAIN`/`RTSP_DETECT`. After a reshuffle, `cam1.env` may point at the IP now held by cam3's
+  camera. Lucky safety net: RTSP creds are **per-camera**, so a wrong-IP connect gets **401** rather
+  than silently recording cam3's video into cam1's folder — but cam1 then simply doesn't record until
+  the IP is fixed by hand. Not acceptable at 4 cameras.
+- **Fix (camera analog of the plug's self-locate):** store each camera's **MAC** (stable) in `camN.env`
+  and resolve MAC→current-IP at (re)connect via the ARP table / an active ping-sweep, then build the
+  RTSP URL from the resolved IP. Confirm identity with the per-camera creds (wrong device → 401 →
+  re-resolve). AJCloud cameras also answer a P2P **LanSearch** (`f1 30` → device DID + IP; see the
+  `_private/captures` reverse-engineering) as an alternative discovery path. To verify on the phone:
+  ARP read without root — `ip neigh` works; `/proc/net/arp` was blocked in earlier tests, so use
+  `ip neigh` (populate it first with a subnet ping-sweep).
+- **The pairing lives in one place, by stable IDs only.** Each `camN.env` carries: camera **MAC** +
+  per-camera **RTSP creds** + its plug's **Tuya device ID**. All three are IP-free, so one file fully
+  defines "this camera, reached this way, rebooted by that plug," and a router restart that reshuffles
+  all 8 IPs changes nothing. This is the invariant to hold as N grows.
+
 ### B2. Camera registry + enable/disable (`cameras.json`)
 
 From `MULTICAMERA_PLAN.md` (decided): the app writes `cameras.json` at the Drive root (same round trip

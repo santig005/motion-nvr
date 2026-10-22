@@ -52,9 +52,30 @@ def open_plug(c):
     if not found or not found.get("ip"):
         raise RuntimeError("plug not found on the LAN")
     c = dict(c, ip=found["ip"])
-    log(f"found at {c['ip']} (update {CONF} / reserve the IP in the router)")
+    log(f"found at {c['ip']}; remembering it in {CONF}")
     dev = connect(c)
-    return dev, dps(dev)
+    st = dps(dev)
+    remember_ip(c)                    # only once it has actually answered there
+    return dev, st
+
+
+def remember_ip(c):
+    """Persist the plug's new IP so the next (possibly urgent) cycle doesn't pay for a LAN scan first.
+    Validated live 2026-09-30: the plug moved .22 -> .3 and find_device located it. Best-effort,
+    atomic, and keeps the file private (it holds the local_key)."""
+    try:
+        with open(CONF, encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved.get("ip") == c["ip"]:
+            return
+        saved["ip"] = c["ip"]
+        tmp = CONF + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+        os.replace(tmp, CONF)
+    except Exception as e:
+        log(f"could not save the new IP ({e}); will scan again next time")
 
 
 def cycle(dev, secs):

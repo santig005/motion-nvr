@@ -281,5 +281,79 @@ res=$( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1; REGISTRY="$REG"; RING_BASE="$SAN
 eq "disable: stopped once, no revival, status + one event; enable: revived + one event" \
    'kills=1 news=0 "disabled":true 1 news=1 1' "$res"
 
+# =================================================================================================
+describe "a camera that changed IP is found by its credentials (2026-09-29: Camara2 .23 -> .19)"
+# =================================================================================================
+# Real relocate_camera + real env rewrite; only camera-locate.py (the network) is stubbed.
+# PROBE = what the camera's CONFIGURED address answers; FOUND/FIND_RC = what the /24 sweep returns.
+reloc(){ # $1=PROBE $2=FIND_RC $3=FOUND -> "moved=<0|1> kills=N news=N probes=N finds=N events" and the env file
+  WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
+  cat > "$SANDBOX/cam6.env" <<'ENV'
+RTSP_MAIN="rtsp://u:p%40x@192.168.101.23:554/live/ch0"
+RTSP_DETECT="rtsp://u:p%40x@192.168.101.23:554/live/ch1"
+OUT_DIR="/x/Camaras/Camara6"
+CAM_HOST="192.168.101.23"
+NOTE="keep 192.168.101.230 and 192.168.101.23x untouched"
+ENV
+  PROBE="$1"; FIND_RC="$2"; FOUND="$3"; KILLS=0; NEWS=0; EV=""; CALLS="$SANDBOX/locate.calls"; : > "$CALLS"
+  # locate runs inside $(...), so its calls are counted in a file, not in a variable.
+  locate(){ echo "$1" >> "$CALLS"
+            case "$1" in probe) echo "$PROBE"; [ "$PROBE" = ok ];;
+                         find)  echo "$FOUND"; return "$FIND_RC";; esac; }
+  tmux(){ case "$1" in kill-session) KILLS=$((KILLS+1));; new-session) NEWS=$((NEWS+1));; has-session) return 1;; esac; }
+  wlog_event(){ EV="${EV}${EV:+,}$2"; }; log(){ :; }; sleep(){ :; }
+  relocate_camera cam6 && m=1 || m=0
+  printf 'moved=%s kills=%s news=%s probes=%s finds=%s %s' "$m" "$KILLS" "$NEWS"     "$(grep -c probe "$CALLS")" "$(grep -c find "$CALLS")" "$EV"
+}
+res=$( reloc unreachable 0 192.168.101.19 )
+eq "camera gone from its IP, found elsewhere → env rewritten, session restarted once" \
+   "moved=1 kills=1 news=1 probes=1 finds=1 relocated" "$res"
+eq "…both RTSP URLs and CAM_HOST now point at the new IP, creds/paths intact" \
+   'RTSP_MAIN="rtsp://u:p%40x@192.168.101.19:554/live/ch0"|RTSP_DETECT="rtsp://u:p%40x@192.168.101.19:554/live/ch1"|CAM_HOST="192.168.101.19"' \
+   "$(grep -E '^(RTSP_|CAM_HOST)' "$SANDBOX/cam6.env" | paste -sd'|' -)"
+eq "…and nothing that merely starts with the old IP is touched" \
+   'NOTE="keep 192.168.101.230 and 192.168.101.23x untouched"' "$(grep ^NOTE "$SANDBOX/cam6.env")"
+eq "…with a backup of the previous env" "1" "$(grep -c '101.23:554/live/ch0' "$SANDBOX/cam6.env.bak-relocate")"
+
+res=$( reloc denied 0 192.168.101.19 )
+eq "ANOTHER device holds the old IP (it pings, answers 401) → still relocated" \
+   "moved=1 kills=1 news=1 probes=1 finds=1 relocated" "$res"
+
+res=$( reloc ok 0 192.168.101.19 )
+eq "camera answers at its address → no sweep, no rewrite, no restart" \
+   "moved=0 kills=0 news=0 probes=1 finds=0 " "$res"
+eq "…env untouched" "1" "$(grep -c '101.23:554/live/ch1' "$SANDBOX/cam6.env")"
+
+res=$( reloc silent 1 "not found" )
+eq "wedged in place (TCP open, silent) and nowhere else → nothing changes" \
+   "moved=0 kills=0 news=0 probes=1 finds=1 " "$res"
+
+res=$( reloc unreachable 3 "ambiguous: 192.168.101.19 192.168.101.40" )
+eq "two hosts accept the same creds → never guess" "moved=0 kills=0 news=0 probes=1 finds=1 " "$res"
+eq "…env untouched" "1" "$(grep -c '101.23:554/live/ch1' "$SANDBOX/cam6.env")"
+
+res=$( reloc unreachable 0 "garbage; rm -rf /" )
+eq "a non-IP answer from the helper is rejected" "moved=0 kills=0 news=0 probes=1 finds=1 " "$res"
+
+# Rate limit: a camera that is simply unplugged all night must not be swept every 2-minute cycle.
+res=$( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
+  printf 'RTSP_DETECT="rtsp://u:p@192.168.101.23:554/live/ch1"\n' > "$SANDBOX/cam7.env"
+  CALLS="$SANDBOX/locate7.calls"; : > "$CALLS"; T=1786900000; date(){ echo "$T"; }; log(){ :; }
+  locate(){ echo "$1" >> "$CALLS"; echo unreachable; return 1; }
+  for _ in $(seq 1 30); do relocate_camera cam7; T=$((T + 120)); done   # one hour of cycles
+  grep -c find "$CALLS" )
+eq "unplugged for an hour → one sweep per RELOCATE_EVERY (600s), not per cycle" "6" "$res"
+
+# Wiring: the relocation runs BEFORE guard 1, so an unreachable camera is looked for, not written off.
+reset_world; set_det DOWN $((NOW - 600)); PING_OK=1
+relocate_camera(){ EVENTS="${EVENTS}${EVENTS:+,}relocate?"; return 1; }
+kick
+eq "blind + no ping → it first tries to relocate, then stands down" "relocate?,skipped" "$EVENTS"
+relocate_camera(){ EVENTS="${EVENTS}${EVENTS:+,}relocated"; return 0; }
+reset_world; set_det DOWN $((NOW - 600)); kick
+eq "a successful relocation ends the pass (no extra ladder restart)" "relocated|0" "$EVENTS|$KILLED"
+reset_world; set_det DOWN $((NOW - 120)); kick
+eq "not blind long enough → no relocation attempt" "" "$EVENTS"
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

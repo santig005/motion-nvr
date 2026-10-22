@@ -30,6 +30,7 @@ committed, that is stated.
 | 8 | 2026-08-14 | "Drive full" | Uploads stopped ~08:30; 4.8 GiB of phantom usage | Retention deleted to the Drive **trash**, which still counts against quota | uncommitted (working tree) |
 | 9 | 2026-08-16 | Three separate outages in one day | 13 h 40 m blind; 18 zero-second clips since July; 20 min at a dead IP | (a) camera globally degraded + watchdog blind to the detector, (b) truncated segment read as duration 0, (c) camera moved by DHCP | `c4ebe40`, `0b6b112`, `063c1d9` |
 | 10 | 2026-08-26 | Camera wedge reported as healthy | 10 h 17 m with no clips, while status.json said "recording in 2K" | Camera RTSP wedged (as 07-27); every detector of it lived in RAM the watchdog kept restarting | uncommitted (working tree) |
+| 11 | 2026-09-29 | "I switched the camera on and it never came back" | 8 h 3 m of Camara2 switched on and not recording; live view dead | Camera re-leased a new IP (.23 → .19) after 40 h unplugged; `cam2.env` and the app hold IPs literally — third time (see 9c) | this commit (NVR deployed 2026-09-30) |
 
 ---
 
@@ -597,7 +598,8 @@ as `read_battery()` omitting its field on 2026-08-01.
 restart.
 
 **Fix.** Still manual. The durable fix — a **DHCP reservation on the router**, or auto-discovery in the
-NVR — is pending, and this will recur on the next router restart.
+NVR — is pending, and this will recur on the next router restart. *(It did — see §11, where the
+auto-discovery was finally built.)*
 
 **What it changed about the design.** Nothing yet, and that is the point: it is the second occurrence
 of the same cause in three days, and it stays open. It did, however, validate a guard from the same
@@ -706,6 +708,55 @@ generalised rule is now pattern 9 below. It also retires a fix that had been mad
 direction — the 2026-08-17 orphan-close, which cured a stuck "degraded" lane by unconditionally
 announcing recovery at startup, and thereby created the phantom recoveries seen here. Both the `down`
 and the `up` side have to be evidence-based; curing one by asserting the other just moves the lie.
+
+---
+
+## 11. 2026-09-29 — "I switched the camera on and it never came back"
+
+**Symptom.** After ~40 h switched off, the user switched Camara2 ("Habitacion") back on in the app at
+23:28. It never recorded, and live view retried forever. Next morning: still nothing.
+
+**Hypotheses ruled out.** *The NVR gave up reading the on/off switch* — the user's first theory. No:
+`cameras.json` was written at 23:28:46 and the watchdog logged `Camara2 re-enabled in the app` and
+revived the session at 23:31:18, the normal ~2.5 min. *The camera wedged* — no: it didn't even ping.
+
+**Root cause.** The camera was healthy at **192.168.101.19** (found by its MAC in the PC's ARP table;
+RTSP answered 640x360 with cam2's creds). `cam2.env` and the app's live-view config both said `.23`.
+The C-Data router has no DHCP reservations and a 24 h lease, so a camera off for longer than a day comes
+back somewhere else. The same reshuffle moved the smart plug (.22 → .3) and the PC (.9 → .11). The
+watchdog saw it all night — 280 lines of `camera .23 does not ping — external fault` — and had no
+action for it. Third occurrence of 9c; that entry had predicted it.
+
+**Fix.** Immediate: `cam2.env` → `.19` (backup `cam2.env.bak-20260930`), session restarted, recording
+again at 07:31:56. Durable (NVR deployed 2026-09-30 08:20):
+- `termux/camera-locate.py` identifies a camera by an **authenticated RTSP DESCRIBE**. The creds are
+  random per device, so only that camera answers 200; another camera says 401, other devices have no
+  RTSP. `find` sweeps the /24 for port 554 and returns the one host that accepts (≈6 s; an ambiguous
+  match returns nothing). The MAC would have been the nicer anchor, but Android 13 denies Termux both
+  `ip neigh` (netlink) and `/proc/net/arp`.
+- `watchdog.sh` `relocate_camera`: on a blind detector (≥ 300 s), **before** the ping guard, check the
+  camera is really at its address; if not, find it, rewrite the host in `camN.env` and restart the
+  session. At most once per 10 min per camera.
+- `record-preroll.sh` `reboot_camera`: "it pings" no longer means "it is our camera". If the IP answers
+  `denied`/`closed`, it is someone else's device — mark `camera_moved`, never power-cycle (the plug
+  would otherwise reboot a healthy camera for a stolen IP). Publishes `cam_host` in status.json.
+- App: live view follows `cam_host` (LAN moves only, same /24; a Tailscale or hand-set host is never
+  overwritten), and a "changed its network address" alert.
+- `camera-power.py` now saves the plug's new IP after finding it by device id. That fallback ran live
+  for the first time here (.22 → .3) and worked.
+
+**Verified end to end, 2026-09-30.** `cam2.env` deliberately put back on `.23` at 08:31:01. The
+watchdog's first attempt (08:37:57) ran and **missed** — six manual sweeps a minute later all found the
+camera, and the reason was lost because the search's output went to `/dev/null`. Its second attempt
+(08:49:14) found `.19`, rewrote the env and restarted the session; recording resumed 08:49:26 and
+`cam_host` reached Drive at 08:51:45. Hardened the same morning: `find` now sweeps twice (the second at
+double the timeout), re-probes a host that answers `silent`/`unreachable`, and the watchdog logs why a
+search failed. Time to recover: ~18 min as tested, ~7 min expected after the hardening.
+
+**What it changed about the design.** Pattern 8 again: an IP in a config file describes intent, not
+reality. Identity is now the credential, and the address is looked up. And pattern 3: the
+"external fault, not restarting" guard was right not to restart, but for eight hours it was the only
+thing anyone did.
 
 ---
 

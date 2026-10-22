@@ -52,6 +52,8 @@ class MainViewModel(
     private val thumbs: ThumbArchive,
     private val registryStore: CameraRegistryStore,
     private val tokenProvider: suspend () -> String,
+    /** Live view follows each camera's address as the NVR reports it (CameraConfigStore.followNvrHosts). */
+    private val followHosts: (List<CameraHealth>) -> Unit = {},
 ) : ViewModel() {
 
     // Seeded from the cache so Days/Clips show something immediately on a cold start, before (or
@@ -311,6 +313,8 @@ class MainViewModel(
                 favoriteIds = favorites.all()
                 syncFavoritesToDrive()
                 cameraHealth = runCatching { drive.fetchCameraHealth() }.getOrDefault(emptyList())
+                val health = cameraHealth
+                withContext(Dispatchers.IO) { runCatching { followHosts(health) } }
                 syncRegistry()
                 recordBatterySamples()
                 refreshCatalog()
@@ -472,9 +476,10 @@ class MainViewModel(
         private val thumbs: ThumbArchive,
         private val registryStore: CameraRegistryStore,
         private val tokenProvider: suspend () -> String,
+        private val followHosts: (List<CameraHealth>) -> Unit = {},
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            MainViewModel(drive, seen, offline, cache, battery, favorites, catalogStore, thumbs, registryStore, tokenProvider) as T
+            MainViewModel(drive, seen, offline, cache, battery, favorites, catalogStore, thumbs, registryStore, tokenProvider, followHosts) as T
     }
 }

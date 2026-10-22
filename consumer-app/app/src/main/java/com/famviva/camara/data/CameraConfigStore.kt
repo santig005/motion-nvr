@@ -76,6 +76,22 @@ class CameraConfigStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Point live view at the address each camera is actually recorded from. 2026-09-29: Camara2 came
+     * back from 40 h unplugged at .19 instead of .23 (no DHCP reservations on the router); the NVR
+     * found it, but live view kept dialling the IP typed in by hand. Returns the ids it updated.
+     */
+    fun followNvrHosts(health: List<CameraHealth>): List<String> {
+        val changed = mutableListOf<String>()
+        for (h in health) {
+            val cfg = get(h.camera) ?: continue
+            val next = followNvrHost(cfg.host, h.camHost) ?: continue
+            save(cfg.copy(host = next))
+            changed += h.camera
+        }
+        return changed
+    }
+
     fun remove(id: String) {
         val ids = parseCameraIds(prefs.getString(KEY_IDS, null))
         prefs.edit()
@@ -121,6 +137,25 @@ class CameraConfigStore(context: Context) {
 /** A camera id the store can hold: non-blank, and no separator/whitespace that would break the list or
  *  the preference keys. Ids are the Drive folder names ("Camara1"), so this never bites in practice. */
 fun isValidCameraId(id: String): Boolean = id.isNotBlank() && id.none { it == ',' || it.isWhitespace() || it == '.' }
+
+/**
+ * The host live view should use, given what the user stored and what the NVR reports — or null to
+ * keep [stored]. Only a LAN move is followed: both must be IPv4 on the same /24, so a hostname, a
+ * Tailscale/remote address or anything the user set up deliberately elsewhere is never overwritten.
+ */
+fun followNvrHost(stored: String, reported: String?): String? {
+    val s = ipv4(stored.trim()) ?: return null
+    val r = ipv4(reported?.trim() ?: return null) ?: return null
+    if (s == r || s.take(3) != r.take(3)) return null
+    return r.joinToString(".")
+}
+
+private fun ipv4(host: String): List<Int>? {
+    val parts = host.split('.')
+    if (parts.size != 4) return null
+    val n = parts.map { p -> p.toIntOrNull()?.takeIf { p.isNotEmpty() && p.all(Char::isDigit) && it in 0..255 } ?: return null }
+    return n
+}
 
 /** Stored id list -> ids, order kept, blanks and duplicates dropped. */
 fun parseCameraIds(raw: String?): List<String> =

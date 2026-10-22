@@ -30,6 +30,7 @@ eq(){ # $1=label $2=expected $3=actual
 }
 describe(){ CURRENT="$1"; printf '\n\033[1m%s\033[0m\n' "$1"; }
 jf(){ printf '%s' "$2" | grep -o "\"$1\":[0-9]*" | head -1 | cut -d: -f2; }   # read one int from a JSON line
+js(){ printf '%s' "$2" | grep -oE "\"$1\":(\"[^\"]*\"|true|false)" | head -1 | cut -d: -f2 | tr -d '"'; }   # a string/bool field
 
 # ---------------------------------------------------------------------------------------------
 # Harness: load the real script as a library into a throwaway sandbox.
@@ -478,7 +479,33 @@ cam_pings(){ return 1; }; reboot_camera 400
 eq "an unreachable camera is not power-cycled"    "0" "$(ncycles)"
 cam_pings(){ return 0; }; reboot_camera 400
 eq "a wedged camera is power-cycled"              "1" "$(ncycles)"
+
+# "It pings" is not "it is our camera" (2026-09-29: Camara2's IP was handed to someone else's device
+# class of problem). Another device at CAM_HOST must never cost the real camera a power-cut.
+# (The loop variable is V, not "who": reboot_camera's own `local who` would shadow it for the stub.)
+for V in denied closed; do
+  rm -f "$REBOOT_STATE"; : > "$CYCLES"; printf '0 0\n' > "$WEDGE_STATE"
+  cam_identity(){ echo "$V"; }; reboot_camera 400
+  eq "another device at the IP ('$V') → no power-cycle"    "0" "$(ncycles)"
+  eq "…recorded as moved, not wedged"                      "2" "$(cut -d' ' -f1 "$WEDGE_STATE")"
+done
+write_status 0
+eq "status.json says moved, not wedged"            "true|" \
+   "$(js camera_moved "$(cat "$HEALTH_FILE")")|$(js camera_wedged "$(cat "$HEALTH_FILE")")"
+for V in silent ok ""; do
+  rm -f "$REBOOT_STATE"; : > "$CYCLES"
+  cam_identity(){ echo "$V"; }; reboot_camera 400
+  eq "our camera there, or no verdict ('$V') → wedge path power-cycles" "1" "$(ncycles)"
+done
+printf '0 0\n' > "$WEDGE_STATE"
+unset -f cam_identity
 unset -f date
+
+describe "status.json carries the camera's current address (the app's live view follows it)"
+CAM_HOST=192.168.101.19; write_status 1
+eq "cam_host published"                            "192.168.101.19" "$(js cam_host "$(cat "$HEALTH_FILE")")"
+CAM_HOST=camara.local; write_status 1
+eq "a non-IP host is not published"                "" "$(js cam_host "$(cat "$HEALTH_FILE")")"
 
 # =============================================================================================
 describe "telemetry paths — each camera owns its files (multi-camera step 1, 2026-09-26)"

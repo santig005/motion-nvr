@@ -269,6 +269,12 @@ data class CameraHealth(
     /** The NVR phone has been at 100 % while charging for ≥ 20 min: safe to unplug the charger.
      *  Resets to false as soon as the phone drops below 100 % or stops charging. */
     val canUnplug: Boolean = false,
+    /** The camera's current LAN address as the NVR records it (status.json `cam_host`). The router has
+     *  no DHCP reservations, so a camera can come back at a new IP; the NVR finds it by its RTSP
+     *  credentials and live view follows this value (see [followNvrHost]). null on older NVR builds. */
+    val camHost: String? = null,
+    /** Another device answers at the camera's old IP: it moved and the NVR is looking for it. */
+    val cameraMoved: Boolean = false,
 ) {
     /** Coarse Wi-Fi quality from [rssi] (dBm): GOOD ≥ −60, OK −60..−70, WEAK < −70. null when the NVR
      *  doesn't report signal. This house's −66/−68 link sits right at the OK/WEAK boundary. */

@@ -286,6 +286,8 @@ class DriveClient(
                             linkMedMs = if (j.has("link_med_ms")) j.optInt("link_med_ms") else null,
                             linkP90Ms = if (j.has("link_p90_ms")) j.optInt("link_p90_ms") else null,
                             canUnplug = j.optBoolean("can_unplug", false),
+                            camHost = j.optString("cam_host", "").takeIf { it.isNotBlank() },
+                            cameraMoved = j.optBoolean("camera_moved", false),
                         )
                     }
                 }

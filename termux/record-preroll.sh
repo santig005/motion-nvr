@@ -132,6 +132,7 @@ CAM_POWER_CMD="${CAM_POWER_CMD:-}"
 REBOOT_MAX_PER_DAY="${REBOOT_MAX_PER_DAY:-6}"
 REBOOT_STATE="$RING_DIR/.reboots"                 # "<YYYYMMDD> <count today> <last attempt epoch>"
 CAM_HOST="${CAM_HOST:-$(printf '%s' "$RTSP_MAIN" | sed -E 's#^[a-z]+://([^@]*@)?([^:/]+).*#\2#')}"  # camera IP/host for ping + control
+LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}" # "is the device at CAM_HOST really this camera?" (RTSP creds); see reboot_camera
 HEARTBEAT_SECS="${HEARTBEAT_SECS:-1200}"         # periodic status.json refresh (heartbeat + battery), ~20min
 WIFI_LOG="${WIFI_LOG:-$OUT_DIR/wifi.jsonl}"                     # dense Wi-Fi time series, per camera (depth 2); rides cloud-sync's *.jsonl lane; keeper is its ONLY writer
 WIFI_SAMPLE_SECS="${WIFI_SAMPLE_SECS:-120}"                      # how often to sample the Wi-Fi radio. Fine enough to correlate an RTSP wedge with RF (20min was useless for that); cheap on a charging phone
@@ -440,6 +441,8 @@ write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
     local wf wsince
     read -r wf wsince < "$WEDGE_STATE" 2>/dev/null
     [ "${wf:-0}" = 1 ] && extra="${extra},\"camera_wedged\":true,\"wedged_since\":${wsince:-0}"
+    # 2 = another device answers at CAM_HOST: the camera moved (DHCP) and the watchdog is looking for it.
+    [ "${wf:-0}" = 2 ] && extra="${extra},\"camera_moved\":true,\"moved_since\":${wsince:-0}"
   fi
   # Wi-Fi signal from the cached periodic sample (sample_wifi does the single radio read, every
   # WIFI_SAMPLE_SECS). Emitted on EVERY status write — including the ok<->down transition — so the
@@ -454,6 +457,10 @@ write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
   fi
   # Free space on the recording filesystem, so the app can warn BEFORE a full disk kills recording.
   local dfmb; dfmb=$(disk_free_mb); [ -n "$dfmb" ] && extra="${extra},\"disk_free_mb\":${dfmb}"
+  # The address this process records from. The app's live view connects to the camera directly, so
+  # when the watchdog relocates a camera (new IP after a DHCP reshuffle) the app follows it from here
+  # instead of keeping an IP typed in by hand (2026-09-29: live view dead at .23, camera at .19).
+  case "$CAM_HOST" in *[!0-9.]*|'') : ;; *) extra="${extra},\"cam_host\":\"${CAM_HOST}\"" ;; esac
   # While recording is DOWN, surface WHEN it went down so the app can show the outage length live.
   [ "$1" = 0 ] && [ "${ACC_rec_SINCE:-0}" -gt 0 ] && extra="${extra},\"down_since\":${ACC_rec_SINCE}"
   printf '{"camera":"%s","ok":%s,"recording_ok":%s,"updated":%d%s}\n' \
@@ -576,6 +583,14 @@ seg_stalled(){
   [ "$((now - m))" -ge "$SEG_STALL_SECS" ]
 }
 
+# Who answers at CAM_HOST? camera-locate.py's verdict (ok|denied|closed|silent|unreachable); empty when
+# the helper is missing or fails, which keeps the old behaviour (ping alone decides).
+cam_identity(){
+  [ -r "$LOCATE_PY" ] || return 0
+  timeout 20 python3 "$LOCATE_PY" probe "$RTSP_DETECT" 2>/dev/null
+  return 0
+}
+
 reboot_camera(){ # $1 = seconds we've been failing continuously
   local downfor="$1"
   local since; since=$(( $(date +%s) - downfor ))
@@ -588,6 +603,20 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
     log_event recording unreachable "no ping ${downfor}s"
     return 0
   fi
+  # "It pings" is not "it is OUR camera". The router hands out addresses with no reservations, so after
+  # a reshuffle another device can hold this IP (2026-09-29: Camara2 moved .23 -> .19). A wedged camera
+  # accepts TCP and then says nothing; a different device refuses our creds (401) or has no RTSP port.
+  # Only the former is ours to power-cycle -- cutting the plug for someone else's IP reboots a healthy
+  # camera. The watchdog finds the moved camera by its creds (relocate_camera) and restarts us there.
+  local who; who=$(cam_identity)
+  case "$who" in
+    denied|closed)
+      log "📍 camera not at $CAM_HOST: that IP answers RTSP '$who' (another device) — it moved, not a wedge; no power-cycle"
+      local prevm; read -r prevm _ 2>/dev/null < "$WEDGE_STATE" || prevm=0
+      [ "${prevm:-0}" = 2 ] || log_event recording moved "$CAM_HOST answers $who, camera not there"
+      printf '2 %s\n' "$since" > "$WEDGE_STATE" 2>/dev/null || true   # 2 = moved (not published as wedged)
+      return 0 ;;
+  esac
   log "🩺 camera $CAM_HOST WEDGED (${downfor}s: pings but RTSP refuses both channels) — REBOOT REQUIRED"
   # Once per TRANSITION into wedged, not once per retry: the classifier is re-evaluated on a slow
   # cadence for as long as the camera stays stuck, and events.jsonl is a small, trimmed budget that a

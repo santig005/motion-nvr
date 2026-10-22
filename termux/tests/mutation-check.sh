@@ -184,6 +184,32 @@ mutate "registry: disable stops the session" watchdog.sh test-watchdog.sh \
 mutate "registry: a disabled camera is not revived" watchdog.sh test-watchdog.sh \
   's/(      write_disabled_status "\$cam"\n    fi\n)    return 0\n/$1/s'
 
+printf '\n\033[1mCamera relocation — the IP changed under us (2026-09-29, Camara2 .23 -> .19)\033[0m\n'
+
+# The incident itself: no relocation step, so a moved camera is "unreachable, external fault" forever.
+mutate "relocation runs before the guards" watchdog.sh test-watchdog.sh \
+  's/  relocate_camera "\$cam" && return 0[^\n]*\n//s'
+
+# Sweeping while the camera answers at its address would rewrite a healthy camera's env on any match.
+mutate "relocation: camera at its address stays" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$v" = ok \] && return 1[^\n]*\n//s'
+
+# An unplugged camera swept every 2-min cycle all night.
+mutate "relocation: rate limit" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$\(\( now - \$\{RELOC_LAST\[\$cam\]:-0\} \)\)" -ge "\$RELOCATE_EVERY" \] \|\| return 1\n//s'
+
+# Trusting whatever the helper printed (a non-IP line) as a hostname to write into the env.
+mutate "relocation: only an IP is accepted" watchdog.sh test-watchdog.sh \
+  's/  case "\$new" in \*\[!0-9\.\]\*\|\x27\x27\) log [^\n]*\n//s'
+
+# Pings + someone else's device at the IP read as "wedged" → the plug cuts power to a healthy camera.
+mutate "reboot: another device's IP is no wedge" record-preroll.sh run-tests.sh \
+  's/    denied\|closed\)\n/    __never__)\n/s'
+
+# An unanchored host match would also rewrite 192.168.101.230 when the old IP is .23.
+mutate "relocation: host match is anchored" watchdog.sh test-watchdog.sh \
+  's/\(\[@\/\]\)\$\{old\/\/\.\/\\\\\.\}:/([@\/])\${old\/\/.\/\\\\.}/s'
+
 echo
 if [ "$SURVIVED" -eq 0 ]; then
   printf '\033[1mAll mutants killed — every fix and every guard is covered by a test that fails without it.\033[0m\n'

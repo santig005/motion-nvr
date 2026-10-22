@@ -36,6 +36,9 @@ REGISTRY="${CAMERA_REGISTRY:-$HOME/.cameras.json}" # local cache of the app's ca
 REGISTRY_EVERY="${REGISTRY_EVERY:-60}"            # how often to re-read it from Drive (the loop itself runs every INTERVAL)
 REGISTRY_REMOTE="${REGISTRY_REMOTE:-}"            # empty = <root of cloud.env's RCLONE_REMOTE>cameras.json, where the app writes it
 declare -A CAM_OFF=()                             # per camera: 1 while it is disabled (so the stop is logged once)
+LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}"  # finds a camera by its RTSP creds when its IP changed (see relocate_camera)
+RELOCATE_EVERY="${RELOCATE_EVERY:-600}"           # min seconds between relocation attempts per camera (each is a /24 port sweep)
+declare -A RELOC_LAST=()                          # per camera: epoch of the last relocation attempt
 mkdir -p "$(dirname "$LOG")"
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
 
@@ -215,6 +218,50 @@ host_pings(){ # $1=host  $2=attempts
   return 1
 }
 
+url_host(){ sed -E 's#^[a-z]+://([^@]*@)?([^:/]+).*#\2#'; }
+locate(){ [ -r "$LOCATE_PY" ] || { echo "no $LOCATE_PY"; return 9; }; timeout 120 python3 "$LOCATE_PY" "$@" 2>/dev/null; }
+
+# THE CAMERA MOVED (2026-09-29). The router has no DHCP reservations and 24 h leases, so a camera that
+# is off for a day comes back at a different IP -- Camara2 went .23 -> .19 after 40 h unplugged, and
+# the NVR, which only knew ".23" from cam2.env, spent 8 h calling it "unreachable, external fault"
+# while the camera sat healthy two doors down. Nothing else here can fix that: guard 1 below stands
+# down on "no ping", and if some other device takes the old IP it DOES ping, which reads as a wedge.
+# So before the ladder, ask "is my camera still at its address?" (camera-locate.py probe: an
+# authenticated DESCRIBE -- the creds are unique per camera, so only it can say yes). If not, sweep the
+# /24 for the host that accepts those creds; exactly one match => rewrite camN.env to the new IP and
+# restart the session. Rate-limited per camera, and anything unclear (helper missing, ambiguous match)
+# changes nothing -- the old address stays and the ladder carries on as before.
+relocate_camera(){ # $1=cam ; 0 = it moved and the session was restarted at the new address
+  local cam="$1" url old new env now v
+  now=$(date +%s)
+  [ "$(( now - ${RELOC_LAST[$cam]:-0} ))" -ge "$RELOCATE_EVERY" ] || return 1
+  RELOC_LAST[$cam]="$now"
+  url=$(cam_env_var "$cam" RTSP_DETECT); [ -n "$url" ] || url=$(cam_env_var "$cam" RTSP_MAIN)
+  old=$(printf '%s' "$url" | url_host); [ -n "$old" ] || return 1
+  v=$(locate probe "$url")
+  [ "$v" = ok ] && return 1                                # it is right where we think: not a move
+  # Not found / ambiguous / no helper: say WHY, once per attempt. The first live attempt (2026-09-30)
+  # missed and left no trace of the reason, because this line used to discard it.
+  if ! new=$(locate find "$url" --exclude "$old"); then
+    log "📍 [$cam] not at $old ('$v'); search: $(printf '%s' "$new" | tail -n 1 | cut -c1-300)"
+    return 1
+  fi
+  case "$new" in *[!0-9.]*|'') log "📍 [$cam] search returned '$(printf '%s' "$new" | cut -c1-80)' — ignored"; return 1;; esac
+  [ "$new" != "$old" ] || return 1
+  env="$HOME/$cam.env"
+  cp -f "$env" "$env.bak-relocate" 2>/dev/null
+  # Only the host part of the RTSP URLs (…@OLD:port / //OLD:port) and a literal CAM_HOST line.
+  sed -E "s#([@/])${old//./\\.}:#\1${new}:#g; s#^(CAM_HOST=\"?)${old//./\\.}(\"?)\$#\1${new}\2#" "$env" > "$env.tmp" \
+    && mv -f "$env.tmp" "$env" || { rm -f "$env.tmp"; return 1; }
+  log "📍 [$cam] camera moved: $old answers '$v', found at $new by its RTSP credentials — $cam.env updated, restarting session"
+  wlog_event "$cam" relocated "camera moved $old -> $new (DHCP)"
+  DET_KICKS[$cam]=0; DET_LAST[$cam]=0; DET_WELL[$cam]=0
+  tmux kill-session -t "$cam" 2>/dev/null || true
+  sleep 1
+  ensure_session "$cam" "$(cam_cmd "$cam")"
+  return 0
+}
+
 kick_blind_detector(){ # $1=cam  $2=ring_dir
   local cam="$1" ring="$2" st since blind n last wait_s host now
   tmux has-session -t "$cam" 2>/dev/null || return 0
@@ -243,6 +290,7 @@ kick_blind_detector(){ # $1=cam  $2=ring_dir
   DET_WELL[$cam]=0                                        # still DOWN: any partial recovery streak is void
   blind=$(( now - ${since:-0} ))
   [ "$blind" -ge "$DET_BLIND_KICK" ] || return 0
+  relocate_camera "$cam" && return 0                       # before every guard: a moved camera is none of them
   n="${DET_KICKS[$cam]:-0}"
   if [ "$n" -ge "$DET_KICK_MAX" ]; then                    # guard 3: ceiling
     [ "${DET_KICKS[$cam]:-0}" = "$DET_KICK_MAX" ] && {

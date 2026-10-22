@@ -25,6 +25,14 @@ jobs:
       - name: Unit tests — cloud-sync event-log housekeeping
         run: bash termux/tests/test-cloud-sync.sh
 
+      # The runner's python3 is enough: camera-power's tests stub tinytuya, camera-locate's run
+      # against fake RTSP servers on localhost.
+      - name: Unit tests — smart-plug power-cycle (python)
+        run: python3 termux/tests/test-camera-power.py
+
+      - name: Unit tests — find a camera that changed IP (python)
+        run: python3 termux/tests/test-camera-locate.py
+
       - name: Mutation check
         run: bash termux/tests/mutation-check.sh
 

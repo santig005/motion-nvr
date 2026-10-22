@@ -150,6 +150,8 @@ class NewClipsWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val syncStatus = runCatching { drive.fetchSyncStatus() }.getOrNull()
         runCatching { drive.fetchCameraHealth() }.onSuccess { health ->
             widgetHealth = health
+            // Keep live view pointed at wherever the NVR found each camera, even with the app closed.
+            runCatching { com.famviva.camara.data.CameraConfigStore(ctx).followNvrHosts(health) }
             // Record battery readings even while the app is closed, so the history (and the ETA fit)
             // stays dense. Deduped by the heartbeat's `updated`, so it won't double-count the app's
             // own foreground sampling.
@@ -170,6 +172,7 @@ class NewClipsWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     // are both "technically covered" by vaguer states, but the vague wording is what
                     // made these outages easy to ignore — the user can't act on "no signal", they can
                     // act on "unplug the camera" or "it's recording but detecting nothing".
+                    h.cameraMoved -> ctx.getString(R.string.health_camera_moved, name)
                     h.cameraWedged -> ctx.getString(R.string.health_camera_wedged, name)
                     h.blindWhileRecording -> ctx.getString(R.string.health_detector_down, name)
                     !h.ok -> ctx.getString(R.string.health_no_signal, name)

@@ -56,5 +56,22 @@ eq("a plug already off is not 'cycled'", 1, cp.cycle(p, 10))
 eq("…it is simply switched back on", True, p.on)
 eq("…without arming a countdown", False, any(dp == 9 for dp, _ in p.calls))
 
+# The plug moved (DHCP): once found by id, its new IP is remembered, and nothing else in the file changes.
+import json, tempfile
+d = tempfile.mkdtemp()
+cp.CONF = os.path.join(d, "plug.json")
+with open(cp.CONF, "w") as f:
+    json.dump({"id": "eb21", "key": "secret", "ip": "192.168.101.22", "version": 3.5}, f)
+cp.connect = lambda c: FakePlug() if c["ip"] == "192.168.101.3" else (_ for _ in ()).throw(OSError("901"))
+cp.dps = lambda dev: (_ for _ in ()).throw(RuntimeError("no status")) if not isinstance(dev, FakePlug) else dev.status()["dps"]
+cp.tinytuya.find_device = lambda dev_id: {"ip": "192.168.101.3"}
+dev, st = cp.open_plug(json.load(open(cp.CONF)))
+saved = json.load(open(cp.CONF))
+eq("a moved plug is found and answers", True, st["1"])
+eq("…its new IP is written back", "192.168.101.3", saved["ip"])
+eq("…the rest of the config is untouched", ("eb21", "secret", 3.5), (saved["id"], saved["key"], saved["version"]))
+if os.name == "posix":
+    eq("…and the file stays private (0600)", "0o600", oct(os.stat(cp.CONF).st_mode & 0o777))
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
