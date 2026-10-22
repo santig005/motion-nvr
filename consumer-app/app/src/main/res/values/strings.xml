@@ -263,10 +263,10 @@
     <string name="wifi_link_value">📶 %1$s: %2$d ms (p90 %3$d) · %4$d%% loss%5$s</string>
     <string name="wifi_link_dead">📶 %1$s: no reply%2$s</string>
     <string name="wifi_link_trend_stats">now p90 %1$s · %2$d%% loss · worst p90 %3$s · %4$d of %5$d samples lost packets</string>
-    <string name="wifi_link_trend_caption">%1$d samples · newest at right · line = p90 latency (log scale) · red bars = packet loss · red line = weak (150 ms)</string>
+    <string name="wifi_link_trend_caption">%1$d samples · newest at right · gaps = no data · line = p90 latency (log scale) · red bars = packet loss · red line = weak (150 ms)</string>
     <string name="health_wifi_section">NVR Wi-Fi link</string>
     <string name="wifi_trend_stats">now %1$d dBm · min %2$d · max %3$d</string>
-    <string name="wifi_trend_caption">%1$d samples · newest at right · red line = weak (−70 dBm)</string>
+    <string name="wifi_trend_caption">%1$d samples · newest at right · gaps = no data · red line = weak (−70 dBm)</string>
     <string name="battery_eta_hm">%1$dh %2$dm</string>
     <string name="battery_eta_m">%1$dm</string>
 
@@ -317,6 +317,8 @@
     <string name="health_horizon_24h">24 h</string>
     <string name="health_horizon_7d">7 days</string>
     <string name="health_horizon_30d">30 days</string>
+    <string name="health_horizon_3d">3 days</string>
+    <string name="wifi_trend_empty_range">No Wi-Fi samples in this range.</string>
     <string name="health_win_note_1h">Last 1 h · maximum zoom, so overlapping incidents separate cleanly.</string>
     <string name="health_win_note_3h">Last 3 h · zoomed in enough to tell close incidents apart.</string>
     <string name="health_win_note_6h">Last 6 h · zoomed in, so bursts of events pull apart.</string>

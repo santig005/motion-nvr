@@ -260,10 +260,10 @@
     <string name="wifi_link_value">📶 %1$s: %2$d ms (p90 %3$d) · %4$d%% pérdida%5$s</string>
     <string name="wifi_link_dead">📶 %1$s: sin respuesta%2$s</string>
     <string name="wifi_link_trend_stats">ahora p90 %1$s · %2$d%% pérdida · peor p90 %3$s · %4$d de %5$d muestras con pérdida</string>
-    <string name="wifi_link_trend_caption">%1$d muestras · la más reciente a la derecha · línea = latencia p90 (escala log) · barras rojas = pérdida · línea roja = débil (150 ms)</string>
+    <string name="wifi_link_trend_caption">%1$d muestras · la más reciente a la derecha · huecos = sin datos · línea = latencia p90 (escala log) · barras rojas = pérdida · línea roja = débil (150 ms)</string>
     <string name="health_wifi_section">Enlace Wi-Fi del NVR</string>
     <string name="wifi_trend_stats">ahora %1$d dBm · mín %2$d · máx %3$d</string>
-    <string name="wifi_trend_caption">%1$d muestras · la más reciente a la derecha · línea roja = débil (−70 dBm)</string>
+    <string name="wifi_trend_caption">%1$d muestras · la más reciente a la derecha · huecos = sin datos · línea roja = débil (−70 dBm)</string>
     <string name="battery_eta_hm">%1$dh %2$dm</string>
     <string name="battery_eta_m">%1$dm</string>
 
@@ -314,6 +314,8 @@
     <string name="health_horizon_24h">24 h</string>
     <string name="health_horizon_7d">7 días</string>
     <string name="health_horizon_30d">30 días</string>
+    <string name="health_horizon_3d">3 días</string>
+    <string name="wifi_trend_empty_range">Sin muestras de Wi-Fi en este rango.</string>
     <string name="health_win_note_1h">Última 1 h · zoom máximo, para separar limpiamente incidencias solapadas.</string>
     <string name="health_win_note_3h">Últimas 3 h · ampliado lo justo para distinguir incidencias cercanas.</string>
     <string name="health_win_note_6h">Últimas 6 h · ampliado, para separar las ráfagas de eventos.</string>
