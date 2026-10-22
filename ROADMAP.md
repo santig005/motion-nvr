@@ -1,30 +1,34 @@
 # Roadmap — where the project stands and what comes next
 
-Status: **strategic snapshot, updated 2026-08-20** (original 2026-08-02). Written after auditing the
-July backlog against the code actually shipped, then extended with a repository-quality audit (see
-*Engineering hardening*) and, on 08-20, with Phase-1 on-device detection and Wi-Fi observability now
-shipped. Percentages are honest estimates, not metrics.
+Status: **strategic snapshot, updated 2026-10-22** (original 2026-08-02; previous update 08-20).
+Written after auditing the July backlog against the code actually shipped, then extended with a
+repository-quality audit (see *Engineering hardening*). The 10-22 update records what shipped since
+August: automatic camera power-cycling, multi-camera, a self-charging NVR phone, and the AppNav
+split. Percentages are honest estimates, not metrics.
 
 ## Where we are
 
-Almost everything originally planned is built. Of the ~20 items in the July 2026 backlog, only two
-remain unstarted: real multi-camera and two-way audio/PTZ. Object detection — long the headline gap —
-now ships in a first, on-device form (see below).
+Almost everything originally planned is built, and the system now runs itself for weeks at a time:
+over 2026-10-14 → 10-21 Camara1 was recording **~99.8 %** of the time, and all three camera wedges
+that week were power-cycled automatically with nobody touching anything. Of the July backlog only
+two-way audio/PTZ remains unstarted. What is left is mostly *intelligence* (the noise problem below)
+and cheap *hardware* (a mini UPS).
 
 | Phase | State | Notes |
 |---|---|---|
 | 1. NVR core (pre-roll, ring buffer, motion detect) | ✅ 100% | |
-| 2. Cloud sync + tiered retention | ✅ 100% | 3-lane sync, favourites-aware purge |
+| 2. Cloud sync + tiered retention | ✅ 100% | 3-lane sync + FIFO upload queue across cameras |
 | 3. Consumer app (browse / play / offline) | ✅ 100% | |
-| 4. Observability (Salud, events.jsonl, alerts) | ✅ ~98% | + Wi-Fi RSSI telemetry & trend, 1h/3h zoom |
-| 5. Live view (LAN + Tailscale) | ✅ ~90% | SD solid; 2K historically flaky |
+| 4. Observability (Salud, events.jsonl, alerts) | ✅ ~99% | + battery series without holes, Wi-Fi chart with time ranges, charger card |
+| 5. Live view (LAN + Tailscale) | ✅ ~90% | SD solid, multi-camera grid; 2K historically flaky |
 | 6. Local archive, 3-tier retention (Phases A+B) | ✅ 100% | `LOCAL_ARCHIVE_PLAN.md` |
-| 7. Self-healing / resilience | 🟡 ~85% | detector-blind recovery + ring fallback shipped; camera auto-reboot still a hook |
+| 7. Self-healing / resilience | ✅ ~95% | camera power-cycle by smart plug (wedge → cycle in ~4 min), stall-kill, follows a camera that changed IP |
 | 8. Intelligence (on-device detection) | 🟡 ~60% | **Phase 1 shipped** (person/vehicle/animal label, badge, filter, backfill); Phases 2–3 open |
-| 9. Power resilience | ⬜ 0% | hardware, cheap |
-| —. Engineering hardening (tests, CI, structure) | 🟡 ~40% | CI shipped (H1); some pure-logic tests (H2); AppNav split (H3) still open |
+| 9. Power resilience | 🟡 ~30% | NVR phone charges itself through a smart plug; camera + router still die with the mains |
+| 10. Multi-camera | ✅ ~85% | see `MULTICAMERA_ARCHITECTURE.md`; per-camera retention (B5) open |
+| —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~280 NVR test cases + mutation check, JVM tests, AppNav split done |
 
-Overall: **~93% of the original vision.** What remains is qualitatively different from what was
+Overall: **~95% of the original vision.** What remains is qualitatively different from what was
 built — it is not more of the same.
 
 ## The ceiling we hit
@@ -32,24 +36,26 @@ built — it is not more of the same.
 The system does exactly what it set out to do: record everything that moves and present it well.
 That is now the problem.
 
-A representative day produces ~73 clips. Perhaps two of them are a person. The rest are shadows,
+A representative day produced ~73 clips in August; by October it is **120–180 a day** from Camara1
+alone. Perhaps two of them are a person. The rest are shadows,
 insects, rain and moving vegetation. The existing mitigations (intensity gate, quiet hours) are
 heuristics over pixel brightness — they cannot tell a person from a shadow.
 
 Everything built so far (archive, health, widget, timeline) is excellent infrastructure **in service
 of a list that is mostly noise.** The bottleneck is no longer engineering; it is signal-to-noise.
 
-## Engineering hardening — a separate track (partly done)
+## Engineering hardening — a separate track (mostly done)
 
 The feature list below is about what the system *does*. This section is about what the repository
 *is*, and it is deliberately kept apart: none of it changes behaviour for the user, and all of it
 changes how the work reads to anyone else — including a reviewer or an interviewer.
 
 The state at the 2026-08-02 audit: 73 commits, ~9.4k lines of Kotlin, ~1.3k of bash, **zero tests and
-zero CI**. Since then: **H1 (CI) and H4 (INCIDENTS.md) are done**, and **H2 has started** — the NVR's
-clip-boundary logic and the detection label-mapping now have unit tests. **H3 (splitting AppNav.kt)
-is still open**, and AppNav has only grown with the detection/Wi-Fi UI, so it is now the most valuable
-remaining hardening item.
+zero CI**. As of 2026-10-22: **H1 (CI), H3 (AppNav split) and H4 (INCIDENTS.md) are done**, and
+**H2 is well under way** — ~280 NVR test cases across six suites (clip boundaries, wedge/power-cycle,
+watchdog recovery ladder, upload queue, camera relocation, phone charger), a mutation check that
+proves those suites actually fail when a fixed bug is reintroduced, and JVM tests over the app's pure
+logic. What H2 still lacks is anything ViewModel-shaped (see the blocker below).
 
 Status per item (originally "do 1 and 2 first, 3 is cheap, 4 is the highest-value writing"):
 
@@ -67,7 +73,7 @@ the local `--offline` build can never tell us.
 Start with `continue-on-error` on shellcheck if the first run is noisy, then tighten. A green badge
 in the README is worth more than the workflow costs.
 
-### H2. Unit tests over the pure logic (~half a day) — 🟡 started
+### H2. Unit tests over the pure logic (~half a day) — 🟡 mostly done (NVR side broad; app side pure functions only)
 
 Not UI tests. The valuable, trivially testable surface is the decision logic that has already caused
 real incidents:
@@ -91,15 +97,17 @@ its own session, justified by the tests that then become possible.
 For the bash side, the cheapest useful thing is a handful of `bats` cases over the clip-boundary
 maths, not a full harness.
 
-### H3. Split `ui/AppNav.kt` (~2–3 h, mechanical) — ⬜ open (now the top hardening item)
+### H3. Split `ui/AppNav.kt` (~2–3 h, mechanical) — ✅ done (`796d751`, 2026-10-22)
 
-3,834 lines and 78 composables in one file — about **40 % of all the Kotlin in the app.** It holds
-navigation, the Days screen, Storage (donut, legend, per-day), Clips, the filmstrip, dialogs and the
-overflow menu.
+By the time it was done the file had reached ~5,000 lines (it was 3,834 at the audit): navigation plus
+every screen. `AppNav.kt` is now just the nav graph, bottom bar and overflow menu (~500 lines); the
+rest moved verbatim into 13 per-screen files (`DaysScreen`, `ClipsScreen`, `ClipCard`,
+`StorageScreen`, `HealthScreen`, `HealthCoverage`, `HealthTrends`, `BatteryScreen`, …).
 
-Split by screen into `ui/days/`, `ui/storage/`, `ui/clips/`, `ui/health/`, leaving `AppNav.kt` as
-just the nav graph and the bottom bar. Pure file movement, no behaviour change — but do it in its own
-commit, and ideally *after* H1 exists so the build check has something to say about it.
+They stay in the flat `ui` package rather than the `ui/days/`, `ui/health/` sub-packages first
+proposed here, matching the existing `LiveScreen`/`PlayerScreen` files and keeping the move free of
+import churn. Verified as pure movement: the 4,578 code lines are identical before and after, except
+39 `private` declarations now shared across files, which became `internal`.
 
 ### H4. `INCIDENTS.md` — ✅ done (written; the most valuable document in the repo)
 
@@ -121,9 +129,24 @@ The ones worth writing up:
 Two of those entries are worth more than the other four: the one where the alarm was wrong, and the
 one where the obvious fix was investigated and rejected. Keep them.
 
+The file has kept growing since (11 entries by 2026-09-29, most recently a camera that came back at a
+new IP after a DHCP reshuffle and was declared "unreachable" for 8 h).
+
 ## Next steps, in order
 
 *(product/feature track — the hardening track above runs alongside it)*
+
+**Recommended order from here (2026-10-22):**
+1. **Detection Phases 2–3** (§1) — the noise problem is now the main thing standing between the system
+   and "three alerts a day that all matter"; everything it needs is already on the phone.
+2. **Mini DC UPS for camera + router** (§2) — the last cheap resilience gap; a mains cut still blinds
+   the system, and with the router down the NVR phone can't even reach its own charging plug.
+3. **Camera Wi-Fi** — Camara1 sits at −66…−76 dBm on 2.4 GHz channel 1; a repeater or AP near it would
+   remove most of the remaining 2K drops. Hardware, not code.
+4. **Multi-camera B5** (§4) — per-camera retention and a Drive quota projection, before a permanent
+   second camera.
+5. **H2 on the app side** — ViewModel tests need interfaces/DI first; do it only when a bug makes the
+   case for it.
 
 ### 1. On-device object detection — NO new hardware ✅ Phase 1 shipped (2026-08-20)
 
@@ -157,7 +180,7 @@ The Phase-1 sequencing is complete:
 **story** ("today: 3 people, 1 vehicle, 47 dismissed as vegetation"), cropped person thumbnails, and
 silent-at-night unless a person is actually there.
 
-### 2. Mini DC UPS for the camera + router — cheap, closes the last resilience gap
+### 2. Mini DC UPS for the camera + router — cheap, closes the last resilience gap — ⬜ open
 
 The intuitive move is to back up the NVR phone. That is the wrong target: **the NVR phone already has
 a battery, and it is the least of the problem.** When mains power fails, the *camera* dies and the
@@ -169,17 +192,34 @@ What to back up: camera (~4 W) + router (~10 W) ≈ **15 W**. That does not need
 at a fraction of the price. Uploads pause during the outage and `cloud-sync.sh` drains the backlog on
 reconnect — that path already works.
 
-### 3. Smart plug on the camera — closes the wedged-camera case
+**What changed on the phone side (2026-10-21):** the NVR phone no longer depends on a fixed plug
+schedule — one was found OFF, with the phone discharging, in the middle of its own charging window.
+It now switches its own CozyLife plug over the LAN (`termux/phone-power.py`, run by the watchdog): on
+at ≤ 35 %, off at ≥ 85 %, on if the battery can't be read. The app shows it ("NVR phone charger" card)
+and pushes an alert when the plug won't answer near the switch-on point or is on with no current
+reaching the phone. The gap that remains is exactly this section's: with the router down the phone
+can't reach the plug, so keep a short daily "on" schedule in the plug's own app as the backstop.
 
-`reboot_camera()` in `record-preroll.sh` is already written and already called by the wedge detector;
-it just has a `TODO(reboot)` where the actual power-cycle goes. A smart plug fills it in one line.
-The alternative — reverse-engineering the vendor P2P protocol — was investigated at length and judged
-a dedicated multi-session effort (see project memory). The plug is the cheap, reliable close.
+### 3. Smart plug on the camera — closes the wedged-camera case — ✅ done (2026-09-26)
 
-### 4. Multi-camera — see `MULTICAMERA_PLAN.md`
+A Tuya plug on the camera, driven locally (`termux/camera-power.py`, no cloud): when the camera wedges
+(pings, but serves no video on either channel) the NVR cuts its power and the **plug's own countdown**
+restores it, so a crashed NVR can never leave the camera unpowered. Guarded by a persisted gap and a
+daily cap, and by an identity check so it never cycles a different device that took the camera's IP.
+In the week of 10-14 → 10-21 it resolved all three wedges unattended. On 2026-10-22 the trigger was
+tightened from 360 s to 240 s of silence (no self-clearing outage in 26 days lasted past 198 s), with
+the clock starting at the last segment the camera delivered — about 3 minutes less lost per wedge.
+The P2P reboot the vendor app uses was captured but can't be replayed (per-session tokens); the plug
+made that whole line of work unnecessary.
 
-The user owns 4 cameras; 1 is installed (electrical constraints). Full design, the enable/disable
-mechanism and the **hard capacity limits** are in that document.
+### 4. Multi-camera — see `MULTICAMERA_ARCHITECTURE.md` — ✅ mostly done
+
+The user owns 4 cameras; 2 have been connected (Camara2 is switched off from the app since 10-19).
+Shipped: per-camera telemetry and clip names, a FIFO upload queue across cameras, the `cameras.json`
+on/off switch with display names, a "did you unplug it?" prompt, per-camera health/storage/filters,
+a live multi-camera grid, and automatic relocation when a camera comes back at a new IP. Open: **B5**
+(per-camera retention + Drive quota projection) before a permanent third camera. The **hard capacity
+limits** of this phone are in `MULTICAMERA_PLAN.md`.
 
 ### 5. Mini PC / Frigate — re-evaluate in ~3 months, not now
 
@@ -195,7 +235,7 @@ know precisely why. Buying it now would be buying a solution before the problem 
 
 ## The long-term vision
 
-Today the system reports *"there was motion"* 73 times a day. The destination is a system that
+Today the system reports *"there was motion"* 120–180 times a day. The destination is a system that
 reports **three things a day, and all three matter**:
 
 - Not "motion detected" but **"a person approached the door at 3:14 pm"**, with the person cropped —
@@ -206,8 +246,9 @@ reports **three things a day, and all three matter**:
   vegetation."*
 - An archive you can **question** — "show me people at night last week" — so it becomes the
   searchable memory of the house rather than a pile of clips.
-- And it looks after itself: camera wedges → power-cycled automatically; mains fails → keeps
-  recording; something breaks → you know in minutes, not in 21 hours (see the 2026-08-01 outage).
+- And it looks after itself: camera wedges → power-cycled automatically *(done)*; the phone keeps
+  itself charged *(done)*; mains fails → keeps recording *(needs the UPS)*; something breaks → you
+  know in minutes, not in 21 hours (see the 2026-08-01 outage).
 
 The through-line: **the system stops reporting pixels and starts reporting events.** Everything built
 so far is the right infrastructure for that. What is missing is the layer that understands what it is
