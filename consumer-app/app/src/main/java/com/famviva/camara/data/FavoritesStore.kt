@@ -6,9 +6,10 @@ import org.json.JSONObject
 /**
  * Persists the user's starred clips — not just their ids but enough metadata to render and play
  * them even after the Drive original is gone. The NVR's cloud-sync purges Drive clips older than
- * ~30 days regardless of favorites, so a star is only a real promise if the app keeps the clip out
- * of Drive's reach: a permanent local copy (see [OfflineStore] / MainViewModel) plus this metadata,
- * so a favorited moment survives independently of the live Drive listing.
+ * CLOUD_KEEP_DAYS (90 since 2026-10-22); it spares the clips listed in favorites.json, but a star is
+ * only a real promise if it doesn't depend on that marker reaching Drive: a permanent local copy (see
+ * [OfflineStore] / MainViewModel) plus this metadata, so a favorited moment survives independently of
+ * the live Drive listing.
  */
 class FavoritesStore(context: Context) {
     private val prefs = context.getSharedPreferences("favorite_clips", Context.MODE_PRIVATE)

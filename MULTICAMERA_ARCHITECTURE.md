@@ -166,7 +166,12 @@ not the appends but the *rewrites*: the keeper cap-trims `wifi.jsonl` and upsert
   overrides in its env (cam2 does this until the app filters by camera, F2/F3 — otherwise its
   360p/drops would be painted into Camara1's Salud lanes and Wi-Fi chart).
 
-### B5. Retention & Drive quota with N cameras
+### B5. Retention & Drive quota with N cameras — ⏸ optional since 2026-10-22
+
+> **Update 2026-10-22:** the Drive account moved to **5 TB** (~0 % used), which removes the wall this
+> section was written against: four 2K cameras for a full year are ~350 GB. Cloud retention was raised
+> from 30 to **90 days** for all cameras (`CLOUD_KEEP_DAYS` in `cloud.env`). Per-camera retention and
+> the quota projection below are now nice-to-haves, not a gate for a permanent third camera.
 
 - Drive free tier (15 GB) is the hard wall: ~200 MB/day/camera in 2K. 2 cams ≈ 12 GB/30 d (tight),
   3–4 cams overflow. **Make cloud retention per-camera** (`CLOUD_KEEP_DAYS` per env): the main entrance
@@ -263,7 +268,8 @@ text), not app-local.
 4. **App F2 + F3 + F3-live** (picker, merged clip view, per-camera health/storage, live multi-view grid).
 5. **NVR B1** (upload queue) — do this once ≥2 cameras are a real workload; it's a latency/fairness
    win, not a correctness fix, so it can come after the system already runs N cameras on the scan.
-6. **NVR B5** (per-camera retention + quota projection) — before a permanent 3rd camera.
+6. **NVR B5** (per-camera retention + quota projection) — ~~before a permanent 3rd camera~~ optional
+   since the 5 TB Drive (2026-10-22).
 7. **NVR B6 / provisioning docs** — write down now (cheap, already learned this session).
 
 ## Open decisions (carry-overs + new)

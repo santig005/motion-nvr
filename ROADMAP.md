@@ -25,7 +25,7 @@ and cheap *hardware* (a mini UPS).
 | 7. Self-healing / resilience | ✅ ~95% | camera power-cycle by smart plug (wedge → cycle in ~4 min), stall-kill, follows a camera that changed IP |
 | 8. Intelligence (on-device detection) | 🟡 ~60% | **Phase 1 shipped** (person/vehicle/animal label, badge, filter, backfill); Phases 2–3 open |
 | 9. Power resilience | 🟡 ~30% | NVR phone charges itself through a smart plug; camera + router still die with the mains |
-| 10. Multi-camera | ✅ ~85% | see `MULTICAMERA_ARCHITECTURE.md`; per-camera retention (B5) open |
+| 10. Multi-camera | ✅ ~90% | see `MULTICAMERA_ARCHITECTURE.md`; per-camera retention (B5) now optional |
 | —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~280 NVR test cases + mutation check, JVM tests, AppNav split done |
 
 Overall: **~95% of the original vision.** What remains is qualitatively different from what was
@@ -143,10 +143,11 @@ new IP after a DHCP reshuffle and was declared "unreachable" for 8 h).
    the system, and with the router down the NVR phone can't even reach its own charging plug.
 3. **Camera Wi-Fi** — Camara1 sits at −66…−76 dBm on 2.4 GHz channel 1; a repeater or AP near it would
    remove most of the remaining 2K drops. Hardware, not code.
-4. **Multi-camera B5** (§4) — per-camera retention and a Drive quota projection, before a permanent
-   second camera.
-5. **H2 on the app side** — ViewModel tests need interfaces/DI first; do it only when a bug makes the
+4. **H2 on the app side** — ViewModel tests need interfaces/DI first; do it only when a bug makes the
    case for it.
+
+*(Multi-camera B5 — per-camera retention + a Drive quota projection — was on this list until the
+account moved to a 5 TB Drive; it is now optional, see §4.)*
 
 ### 1. On-device object detection — NO new hardware ✅ Phase 1 shipped (2026-08-20)
 
@@ -217,8 +218,14 @@ made that whole line of work unnecessary.
 The user owns 4 cameras; 2 have been connected (Camara2 is switched off from the app since 10-19).
 Shipped: per-camera telemetry and clip names, a FIFO upload queue across cameras, the `cameras.json`
 on/off switch with display names, a "did you unplug it?" prompt, per-camera health/storage/filters,
-a live multi-camera grid, and automatic relocation when a camera comes back at a new IP. Open: **B5**
-(per-camera retention + Drive quota projection) before a permanent third camera. The **hard capacity
+a live multi-camera grid, and automatic relocation when a camera comes back at a new IP.
+
+**B5 (per-camera retention + Drive quota projection) is now optional.** It was written for the free
+15 GB Drive, where 2K costs ~200–250 MB/day/camera and two cameras for 30 days barely fit. The account
+is now on a **5 TB** Drive (~0 % used): one camera for 30 days is ~7 GB, and even four cameras for a
+whole year would be ~350 GB. So on 2026-10-22 cloud retention went from 30 to **90 days**
+(`CLOUD_KEEP_DAYS` in the phone's `cloud.env`; local stays 7). Per-camera retention remains a
+nice-to-have, not a prerequisite for adding cameras. The **hard capacity
 limits** of this phone are in `MULTICAMERA_PLAN.md`.
 
 ### 5. Mini PC / Frigate — re-evaluate in ~3 months, not now
