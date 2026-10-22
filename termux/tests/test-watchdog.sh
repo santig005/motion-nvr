@@ -335,6 +335,17 @@ eq "…env untouched" "1" "$(grep -c '101.23:554/live/ch1' "$SANDBOX/cam6.env")"
 res=$( reloc unreachable 0 "garbage; rm -rf /" )
 eq "a non-IP answer from the helper is rejected" "moved=0 kills=0 news=0 probes=1 finds=1 " "$res"
 
+# A moved camera starts the recovery ladder from scratch: restarts spent while it was "blind" at the old
+# IP must not count against it at the new one, or it could arrive already at the DET_KICK_MAX ceiling.
+res=$( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
+  printf 'RTSP_DETECT="rtsp://u:p@192.168.101.23:554/live/ch1"\n' > "$SANDBOX/cam8.env"
+  locate(){ case "$1" in probe) echo unreachable; return 1;; find) echo 192.168.101.19;; esac; }
+  tmux(){ [ "$1" = has-session ] && return 1; return 0; }; wlog_event(){ :; }; log(){ :; }; sleep(){ :; }
+  DET_KICKS[cam8]=3; DET_LAST[cam8]=1786900000; DET_WELL[cam8]=1786900100
+  relocate_camera cam8 >/dev/null
+  echo "${DET_KICKS[cam8]}|${DET_LAST[cam8]}|${DET_WELL[cam8]}" )
+eq "a relocation resets the recovery ladder (attempts, last attempt, recovery streak)" "0|0|0" "$res"
+
 # Rate limit: a camera that is simply unplugged all night must not be swept every 2-minute cycle.
 res=$( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
   printf 'RTSP_DETECT="rtsp://u:p@192.168.101.23:554/live/ch1"\n' > "$SANDBOX/cam7.env"

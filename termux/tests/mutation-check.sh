@@ -76,8 +76,14 @@ mutate "guard 3: ceiling on attempts" watchdog.sh test-watchdog.sh \
   's/\[ "\$n" -ge "\$DET_KICK_MAX" \]/[ "\$n" -ge 999999 ]/s'
 
 # Guard 4: without the reset a later, unrelated outage inherits an exhausted counter and is ignored.
+# Anchored on the `recovered` event: relocate_camera (2026-09-30) has an identical reset line ABOVE this
+# one, and an unanchored pattern silently mutated that instead -- so this mutant "survived" in CI.
 mutate "guard 4: reset on recovery" watchdog.sh test-watchdog.sh \
-  's/DET_KICKS\[\$cam\]=0; DET_LAST\[\$cam\]=0/:/s'
+  's/(wlog_event "\$cam" recovered[^\n]*\n\s*)DET_KICKS\[\$cam\]=0; DET_LAST\[\$cam\]=0/$1:/s'
+
+# A relocated camera inheriting the old IP's spent restarts can arrive already at the ceiling.
+mutate "relocation resets the ladder" watchdog.sh test-watchdog.sh \
+  's/(wlog_event "\$cam" relocated[^\n]*\n\s*)DET_KICKS\[\$cam\]=0; DET_LAST\[\$cam\]=0; DET_WELL\[\$cam\]=0/$1:/s'
 
 # Guard 5: without the immediate revive the camera stops recording for a whole INTERVAL.
 mutate "guard 5: revive in the same pass" watchdog.sh test-watchdog.sh \
