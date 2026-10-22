@@ -189,6 +189,18 @@ class NewClipsWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
             }
             val issues = (cameraIssues + listOfNotNull(phoneIssue)).toMutableList()
+            // The phone charges itself through a smart plug (charger.json). Speak up only when that
+            // leaves it without power it needs -- the plug won't answer/switch near the switch-on
+            // point, or it's on and no current arrives -- naming the fix instead of "low battery".
+            runCatching { drive.fetchChargerStatus() }.getOrNull()?.let { c ->
+                val pct = c.battery ?: 0
+                when (c.alertProblem(now)) {
+                    "unreachable" -> ctx.getString(R.string.health_charger_unreachable, nvrName, pct)
+                    "failed" -> ctx.getString(R.string.health_charger_failed, nvrName, pct)
+                    "nocurrent" -> ctx.getString(R.string.health_charger_nocurrent, nvrName)
+                    else -> null
+                }?.let { issues += it }
+            }
             // Sync pipeline: a dead uploader also stops status.json reaching Drive (caught above as
             // "not reporting"), but an alive-but-not-uploading uploader is invisible there — recording
             // looks fine while clips never leave the phone. Alert on a stale heartbeat OR a fast lane

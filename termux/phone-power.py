@@ -34,6 +34,9 @@ import concurrent.futures, json, os, socket, subprocess, sys, time
 CONF = os.environ.get("PHONE_PLUG_CONF", os.path.expanduser("~/.phone-plug.json"))
 STATE = os.environ.get("PHONE_PLUG_STATE", os.path.expanduser("~/.phone-plug.state"))
 EVENTS = os.environ.get("PHONE_PLUG_EVENTS", "/sdcard/Movies/Camaras/events.jsonl")
+# Published every auto pass for the app (rides cloud-sync's *.json lane, like sync_status.json): plug
+# state, the last switch, any live problem. A stale `updated` means this controller stopped running.
+STATUS = os.environ.get("PHONE_PLUG_STATUS", "/sdcard/Movies/Camaras/charger.json")
 LOW = int(os.environ.get("PHONE_CHARGE_LOW", "35"))
 HIGH = int(os.environ.get("PHONE_CHARGE_HIGH", "85"))
 PORT, ATTR_SWITCH, ON, OFF = 5555, "1", 255, 0
@@ -53,7 +56,22 @@ def event(ev, msg):
         pass
 
 
-def ask(ip, cmd, msg, timeout=4.0):
+def ask(ip, cmd, msg, timeout=4.0, tries=3):
+    """One request to the plug, retried. Measured from the NVR phone on 2026-10-22: ~1 in 6 requests to
+    this plug (-72 dBm) simply times out, and a pass makes 2-3 of them, so without retries the plug
+    read as 'unreachable' every few passes. A refusal (res != 0) is an answer, not a glitch: no retry."""
+    last = None
+    for n in range(tries):
+        try:
+            return _ask_once(ip, cmd, msg, timeout)
+        except (OSError, ValueError) as e:      # timeout / reset / half a reply
+            last = e
+            if n < tries - 1:
+                time.sleep(1)
+    raise last
+
+
+def _ask_once(ip, cmd, msg, timeout):
     with socket.create_connection((ip, PORT), timeout=timeout) as s:
         s.settimeout(timeout)
         sn = str(int(time.time() * 1000))
@@ -70,18 +88,19 @@ def ask(ip, cmd, msg, timeout=4.0):
     return r["msg"]
 
 
-def did_at(ip, timeout=4.0):
+def did_at(ip, timeout=4.0, tries=3):
     try:
-        return ask(ip, 0, {}, timeout).get("did")
+        return ask(ip, 0, {}, timeout, tries).get("did")
     except Exception:
         return None
 
 
 def sweep(did, subnet):
-    """Find the plug by its did on <subnet>.1-254. Only hosts with 5555 open get the info query."""
+    """Find the plug by its did on <subnet>.1-254. Most addresses refuse or don't exist, so each host
+    gets a short timeout -- but two tries, because the plug itself drops ~1 request in 6."""
     def probe(i):
         ip = f"{subnet}.{i}"
-        return ip if did_at(ip, timeout=1.5) == did else None
+        return ip if did_at(ip, timeout=2.0, tries=2) == did else None
     with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
         hits = [ip for ip in ex.map(probe, range(1, 255)) if ip]
     return hits[0] if len(hits) == 1 else None
@@ -157,6 +176,31 @@ def note(key, msg):
             pass
 
 
+def publish(plug_on, pct, problem, action=None):
+    """Write charger.json for the app. The last switch (action/ts/pct) is carried over from the previous
+    file until a new one happens, so the app can say "switched on at 03:10 with 35 %". Best-effort and
+    atomic: a half-written file must never read as a different state."""
+    now = int(time.time())
+    try:
+        with open(STATUS, encoding="utf-8") as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    out = {"updated": now, "plug_on": plug_on, "battery": pct, "low": LOW, "high": HIGH, "problem": problem}
+    for k in ("last_action", "last_action_ts", "last_action_pct"):
+        if k in prev:
+            out[k] = prev[k]
+    if action:
+        out.update(last_action=action, last_action_ts=now, last_action_pct=pct)
+    try:
+        tmp = STATUS + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, separators=(",", ":"))
+        os.replace(tmp, STATUS)
+    except OSError:
+        pass
+
+
 def auto(c):
     bat = read_battery()
     pct, plugged = bat if bat else (None, None)
@@ -167,16 +211,21 @@ def auto(c):
         note("unreachable", f"!! cannot reach the plug: {e}")
         if pct is not None and pct <= LOW:
             event("unreachable", f"battery {pct}% and the plug does not answer")
+        publish(None, pct, "unreachable")
         return 1
     want = decide(pct, on)
+    problem = None
     if bat is None:
+        problem = "nobattery"
         note("nobattery", "!! battery unreadable (termux-api) -- keeping the plug ON")
     elif on and not plugged and pct < HIGH:
         # The relay is on but no current reaches the phone: cable out, charger dead, plug overloaded.
+        problem = "nocurrent"
         note("nocurrent", f"!! plug is ON but the phone is not charging ({pct}%) -- check the cable/charger")
     else:
         note("ok", "")
     if want is None:
+        publish(on, pct, problem)
         return 0
     what = "ON" if want else "OFF"
     why = f"battery {pct}%" if pct is not None else "battery unreadable"
@@ -187,9 +236,12 @@ def auto(c):
     if ok:
         log(f"🔌 plug {what} ({why}; charge between {LOW}% and {HIGH}%)")
         event("on" if want else "off", why)
+        # A fresh switch supersedes "nocurrent", which was judged against the previous relay state.
+        publish(want, pct, "nobattery" if problem == "nobattery" else None, action="on" if want else "off")
         return 0
     log(f"!! asked the plug for {what} ({why}) but it did not confirm")
     event("failed", f"{what} not confirmed: {why}")
+    publish(on, pct, "failed")
     return 1
 
 

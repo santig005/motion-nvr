@@ -2915,6 +2915,7 @@ private fun HealthScreen(vm: MainViewModel, nav: NavHostController, drive: com.f
     var daily by remember { mutableStateOf<List<DailyHealth>>(emptyList()) }
     var sync by remember { mutableStateOf<SyncStatus?>(null) }
     var wifi by remember { mutableStateOf<List<com.famviva.camara.data.WifiSample>>(emptyList()) }
+    var charger by remember { mutableStateOf<com.famviva.camara.data.ChargerStatus?>(null) }
     // Selected horizon for the coverage swimlane: 0=1h, 1=3h, 2=6h, 3=24h, 4=7d, 5=30d.
     var horizon by rememberSaveable { mutableStateOf(2) }   // default 6h (unchanged from before the 1h/3h zoom levels were added)
     // Selected window for the Wi-Fi/link chart: an index into WIFI_HORIZONS (default 6h).
@@ -2927,6 +2928,7 @@ private fun HealthScreen(vm: MainViewModel, nav: NavHostController, drive: com.f
         daily = runCatching { drive.fetchDailyHealth() }.getOrDefault(emptyList())
         sync = runCatching { drive.fetchSyncStatus() }.getOrNull()
         wifi = runCatching { drive.fetchWifiSamples() }.getOrDefault(emptyList())
+        charger = runCatching { drive.fetchChargerStatus() }.getOrNull()
         loading = false
     }
 
@@ -2974,6 +2976,16 @@ private fun HealthScreen(vm: MainViewModel, nav: NavHostController, drive: com.f
                         onClick = if (h.battery != null) ({ nav.navigate("battery/${h.camera}") }) else null,
                     )
                 }
+            }
+
+            // The phone charging itself through its smart plug. Phone-level, so it shows under any
+            // camera filter; absent entirely when no plug is configured (no charger.json).
+            charger?.let { c ->
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    HealthSectionHeader(stringResource(R.string.health_charger_section))
+                }
+                item(key = "charger") { ChargerCard(c, now) }
             }
 
             // Wi-Fi signal trend (the dense wifi.jsonl series): the RF dip that precedes a wedge is
@@ -3098,6 +3110,7 @@ private fun serviceName(svc: String): String = when (svc) {
     "segmenter" -> stringResource(R.string.health_svc_segmenter)
     "detector" -> stringResource(R.string.health_svc_detector)
     "sync" -> stringResource(R.string.health_svc_sync)
+    "charger" -> stringResource(R.string.health_svc_charger)
     else -> svc
 }
 
@@ -3368,6 +3381,60 @@ private fun SyncCard(sync: SyncStatus?, now: Long) {
     }
 }
 
+/** The NVR phone's self-charging controller (charger.json): plug state and policy, the last switch,
+ *  and any live fault. Red when the phone can't get power it needs (see [ChargerStatus.alertProblem])
+ *  or the controller went silent; amber for a fault that isn't costing anything yet. */
+@Composable
+private fun ChargerCard(c: com.famviva.camara.data.ChargerStatus, now: Long) {
+    val context = LocalContext.current
+    val stale = c.isStale(now)
+    val sev = when {
+        stale || c.alertProblem(now) != null -> Sev.CRITICAL
+        c.problem != null -> Sev.WARNING
+        else -> Sev.GOOD
+    }
+    val fg = sevOn(sev)
+    val state = when (c.plugOn) {
+        true -> stringResource(R.string.charger_plug_on)
+        false -> stringResource(R.string.charger_plug_off)
+        null -> stringResource(R.string.charger_plug_unknown)
+    }
+    Surface(color = sevContainer(sev), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(
+                "$state · ${stringResource(R.string.charger_policy, c.low, c.high)}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = fg,
+            )
+            val problem = when (c.problem) {
+                "unreachable" -> R.string.charger_problem_unreachable
+                "failed" -> R.string.charger_problem_failed
+                "nocurrent" -> R.string.charger_problem_nocurrent
+                "nobattery" -> R.string.charger_problem_nobattery
+                else -> null
+            }
+            if (problem != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(problem), style = MaterialTheme.typography.bodySmall, color = fg)
+            }
+            val pct = c.lastActionPct
+            if (c.lastActionTs > 0 && pct != null) {
+                val res = if (c.lastAction == "on") R.string.charger_last_on else R.string.charger_last_off
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(res, clockLabel(c.lastActionTs), pct), style = MaterialTheme.typography.bodySmall, color = fg)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (stale) stringResource(R.string.charger_stale, clockLabel(c.updated))
+                else stringResource(R.string.charger_updated, agoLabel(context, c.updated, now)),
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+            )
+        }
+    }
+}
+
 /** A paired outage span. Ongoing outages are critical (red); a resolved one still reads as notable
  *  (amber), and the title says what happened ("Stopped recording") rather than just the service. */
 @Composable
@@ -3422,9 +3489,13 @@ private fun BlipRow(event: OutageEvent, labelOf: (String) -> String = { it }) {
     val label = when (event.ev) {
         "drop" -> stringResource(R.string.health_ev_drop)
         "error" -> stringResource(R.string.health_ev_error)
+        // The phone's charger (phone-power.py): switched on/off, or couldn't.
+        "on" -> stringResource(R.string.health_ev_charger_on)
+        "off" -> stringResource(R.string.health_ev_charger_off)
+        "failed", "unreachable" -> stringResource(R.string.health_ev_charger_failed)
         else -> event.ev
     }
-    val isError = event.ev == "error"
+    val isError = event.ev == "error" || event.ev == "failed" || event.ev == "unreachable"
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

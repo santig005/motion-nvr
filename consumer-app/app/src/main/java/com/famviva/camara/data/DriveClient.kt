@@ -432,6 +432,11 @@ class DriveClient(
         best
     }
 
+    /** Reads the NVR phone's charger.json (its self-charging controller; one JSON line). If several
+     *  copies exist the freshest wins. Null when absent (no smart plug configured) or on any failure. */
+    suspend fun fetchChargerStatus(): ChargerStatus? =
+        fetchJsonlLines("charger.json").filter { it.isNotBlank() }.mapNotNull(::parseChargerStatus).maxByOrNull { it.updated }
+
     /** Public wrapper for the background poll: clip base-name -> metrics, so the alert-gating can
      *  classify a new clip's motion intensity ([recentClips] omits metrics to stay lightweight). */
     suspend fun recentMetrics(): Map<String, ClipMetric> = fetchAllMetrics()

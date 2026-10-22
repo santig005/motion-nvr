@@ -1286,6 +1286,60 @@ fun parseSyncStatus(body: String): SyncStatus? = runCatching {
     )
 }.getOrNull()
 
+/**
+ * The NVR phone's self-charging controller (termux/phone-power.py), read from charger.json. The phone
+ * switches its own smart plug on at [low] % and off at [high] %; this is how the app sees it working —
+ * or not. [plugOn] is null when the plug could not be reached. [problem] is the live fault, if any:
+ * unreachable | failed | nocurrent | nobattery.
+ */
+data class ChargerStatus(
+    val updated: Long,
+    val plugOn: Boolean?,
+    val battery: Int?,
+    val low: Int,
+    val high: Int,
+    val problem: String?,
+    val lastAction: String? = null,
+    val lastActionTs: Long = 0,
+    val lastActionPct: Int? = null,
+) {
+    /** The controller runs every ~6 min; silence past [maxAgeSec] means it (or its upload) stopped. */
+    fun isStale(nowSec: Long, maxAgeSec: Long = 1_800): Boolean = updated > 0 && nowSec - updated > maxAgeSec
+
+    /**
+     * The fault worth a push notification, or null. Only faults that leave the phone without power
+     * it needs: a plug that won't answer or won't switch while the battery is near the switch-on
+     * point (with 5 points of warning so there's time to act), or a relay that is on while no current
+     * reaches the phone. An unreadable battery is already reported by status.json, and a fault at 70 %
+     * with the plug off costs nothing yet.
+     */
+    fun alertProblem(nowSec: Long): String? {
+        if (isStale(nowSec)) return null
+        return when (problem) {
+            "nocurrent" -> problem
+            "unreachable", "failed" -> problem.takeIf { battery == null || battery <= low + 5 }
+            else -> null
+        }
+    }
+}
+
+fun parseChargerStatus(body: String): ChargerStatus? = runCatching {
+    val j = JSONObject(body)
+    fun intOrNull(k: String) = if (j.has(k) && !j.isNull(k)) j.optInt(k) else null
+    fun strOrNull(k: String) = if (j.has(k) && !j.isNull(k)) j.optString(k).ifBlank { null } else null
+    ChargerStatus(
+        updated = j.optLong("updated", 0L),
+        plugOn = if (j.has("plug_on") && !j.isNull("plug_on")) j.optBoolean("plug_on") else null,
+        battery = intOrNull("battery"),
+        low = j.optInt("low", 35),
+        high = j.optInt("high", 85),
+        problem = strOrNull("problem"),
+        lastAction = strOrNull("last_action"),
+        lastActionTs = j.optLong("last_action_ts", 0L),
+        lastActionPct = intOrNull("last_action_pct"),
+    )
+}.getOrNull()
+
 /** "HH:MM" (local time) from an epoch-second timestamp. */
 fun hourMinuteLabel(epochSec: Long): String {
     val t = LocalDateTime.ofInstant(Instant.ofEpochSecond(epochSec), ZoneId.systemDefault())
