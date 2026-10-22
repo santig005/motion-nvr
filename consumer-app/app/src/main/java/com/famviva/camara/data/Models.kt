@@ -404,6 +404,47 @@ fun parseWifiLine(line: String): WifiSample? {
     }.getOrNull()
 }
 
+/** Parses one battery.jsonl line ({"ts":..,"cam":"Camara1","battery":57,"charging":false,
+ *  "eta_minutes":730}) into (camera, sample). The NVR writes one per ~20-min heartbeat with the same
+ *  ts as that status.json "updated", so it dedups against points the app already recorded. Null for
+ *  blanks / malformed JSON / a line missing ts, cam or battery. */
+fun parseBatteryLine(line: String): Pair<String, BatterySample>? {
+    val t = line.trim()
+    if (!t.startsWith("{")) return null
+    return runCatching {
+        val j = JSONObject(t)
+        val ts = j.optLong("ts", 0L)
+        val cam = if (j.isNull("cam")) "" else j.optString("cam")
+        if (ts <= 0L || cam.isBlank() || !j.has("battery")) return null
+        cam to BatterySample(
+            epochSec = ts,
+            battery = j.getInt("battery"),
+            charging = j.optBoolean("charging", false),
+            etaMinutes = if (j.has("eta_minutes")) j.getInt("eta_minutes") else null,
+        )
+    }.getOrNull()
+}
+
+/** No battery reading for longer than this = a hole in the data, drawn as a break, never bridged.
+ *  The NVR samples every 20 min, so this tolerates one missed heartbeat plus jitter. */
+const val BATTERY_GAP_SEC = 45L * 60L
+
+/** Same for the ~2-min Wi-Fi series: anything past ~4 missed samples is a real hole. */
+const val WIFI_GAP_SEC = 10L * 60L
+
+/** Splits a time-ordered series into runs wherever two consecutive points are more than [maxGapSec]
+ *  apart, so a chart draws nothing where there is no data instead of a straight line across it (the
+ *  "two hours, then a straight line" the battery graph used to show). */
+fun <T> splitAtGaps(points: List<T>, maxGapSec: Long, ts: (T) -> Long): List<List<T>> {
+    if (points.isEmpty()) return emptyList()
+    val runs = mutableListOf<MutableList<T>>(mutableListOf(points.first()))
+    for (i in 1 until points.size) {
+        if (ts(points[i]) - ts(points[i - 1]) > maxGapSec) runs += mutableListOf<T>()
+        runs.last() += points[i]
+    }
+    return runs
+}
+
 /** A resolved (or still-ongoing) service outage, paired from a down->up span. */
 data class Outage(
     val svc: String,

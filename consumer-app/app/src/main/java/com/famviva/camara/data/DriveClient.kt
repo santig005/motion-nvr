@@ -363,10 +363,21 @@ class DriveClient(
     /** Reads the NVR's wifi.jsonl (a dense Wi-Fi RF sample every ~2 min) for the signal trend chart.
      *  Merged across files, parsed defensively line-by-line. Absent file / 404 / any failure yields an
      *  empty list (the chart then shows its own "no data yet" note). */
-    suspend fun fetchWifiSamples(): List<WifiSample> = withContext(Dispatchers.IO) {
+    suspend fun fetchWifiSamples(): List<WifiSample> =
+        fetchJsonlLines("wifi.jsonl").mapNotNull(::parseWifiLine).sortedBy { it.ts }
+
+    /** Reads every camera's battery.jsonl (one reading per ~20-min NVR heartbeat) as (camera, sample),
+     *  oldest first. The app merges it into its own history so readings it never fetched live (Android
+     *  defers background polls by hours) still reach the graph. Empty on absence / any failure. */
+    suspend fun fetchBatterySamples(): List<Pair<String, BatterySample>> =
+        fetchJsonlLines("battery.jsonl").mapNotNull(::parseBatteryLine).sortedBy { it.second.epochSec }
+
+    /** Every line of every non-trashed Drive file called [name] (one per camera folder). Files that
+     *  fail to download are skipped; a failed listing yields nothing. */
+    private suspend fun fetchJsonlLines(name: String): List<String> = withContext(Dispatchers.IO) {
         val token = tokenProvider()
         val listUrl = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
-            .addQueryParameter("q", "name = 'wifi.jsonl' and trashed = false")
+            .addQueryParameter("q", "name = '$name' and trashed = false")
             .addQueryParameter("fields", "files(id)")
             .addQueryParameter("pageSize", "100")
             .build()
@@ -378,18 +389,16 @@ class DriveClient(
                     ?: return@withContext emptyList()
                 for (i in 0 until files.length()) ids += files.getJSONObject(i).getString("id")
             }
-        val samples = mutableListOf<WifiSample>()
+        val lines = mutableListOf<String>()
         for (id in ids) {
             val mediaUrl = "https://www.googleapis.com/drive/v3/files/$id?alt=media"
             http.newCall(Request.Builder().url(mediaUrl).header("Authorization", "Bearer $token").get().build())
                 .execute().use { resp ->
                     if (!resp.isSuccessful) return@use
-                    resp.body?.string()?.lineSequence()?.forEach { line ->
-                        parseWifiLine(line)?.let { samples += it }
-                    }
+                    resp.body?.string()?.lineSequence()?.forEach { lines += it }
                 }
         }
-        samples.sortedBy { it.ts }
+        lines
     }
 
     /** Reads the NVR's sync_status.json (the cloud-sync pipeline heartbeat). If several exist the

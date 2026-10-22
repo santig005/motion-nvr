@@ -383,12 +383,11 @@ class MainViewModel(
     /** On-device footprint of the archived thumbnails (the History tier's storage cost). */
     fun thumbArchiveBytes(): Long = thumbs.totalSizeBytes()
 
-    /** Persist a battery point for each reporting camera (deduped by heartbeat timestamp). */
-    private fun recordBatterySamples() {
-        cameraHealth.forEach { h ->
-            val b = h.battery
-            if (b != null && h.updated > 0) battery.record(h.camera, h.updated, b, h.charging == true, h.etaMinutes)
-        }
+    /** Persist a battery point for each reporting camera (deduped by heartbeat timestamp), backfilling
+     *  the heartbeats the app missed from the NVR's battery.jsonl first. */
+    private suspend fun recordBatterySamples() {
+        val health = cameraHealth
+        withContext(Dispatchers.IO) { com.famviva.camara.data.refreshBatteryHistory(battery, drive, health) }
         batteryVersion++
     }
 

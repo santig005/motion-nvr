@@ -139,6 +139,8 @@ WIFI_SAMPLE_SECS="${WIFI_SAMPLE_SECS:-120}"                      # how often to 
 WIFI_MAX_LINES="${WIFI_MAX_LINES:-2000}"                         # line cap on wifi.jsonl (~2.8 days at 120s); bounds the re-upload cost over the very weak link it exists to diagnose
 LINK_PINGS="${LINK_PINGS:-20}"                                   # pings to the camera per Wi-Fi sample (0.2s apart -> ~4s); 20 gives 5% loss resolution. 0 disables the link probe
 BATTERY_HIST="${BATTERY_HIST:-$HOME/.battery_hist_$CAM_LABEL}"   # local-only (NOT uploaded): recent (epoch,pct) while discharging
+BATTERY_LOG="${BATTERY_LOG:-$OUT_DIR/battery.jsonl}"             # UPLOADED battery series, one line per heartbeat (depth 2, rides cloud-sync's *.jsonl lane); the app backfills its graph from it
+BATTERY_LOG_MAX_LINES="${BATTERY_LOG_MAX_LINES:-1100}"            # ~15 days at the 20-min heartbeat; a few KB per re-upload
 FULL_SINCE=0          # epoch when battery first reached 100 % while charging; 0 = not tracking
 BATTERY_HIST_WINDOW_SECS="${BATTERY_HIST_WINDOW_SECS:-14400}"    # regression window for the discharge rate (~4h)
 BATTERY_FLOOR_PCT="${BATTERY_FLOOR_PCT:-5}"                      # % the ETA extrapolates to (phone effectively dead)
@@ -364,6 +366,24 @@ sample_wifi(){
   fi
 }
 
+# The battery series the app graphs. Until 2026-10-21 the only battery the NVR published was the
+# snapshot in status.json, overwritten every heartbeat, so the app's history held only the readings it
+# happened to fetch -- and Android defers a background app's polls to every ~1-2 h. Every reading in
+# between was lost and the graph drew straight lines across the holes. This file keeps every
+# heartbeat reading; the app merges it into its own (longer-lived) history. Same "ts" as the
+# status.json "updated" of that write, so the app's dedup recognises points it already has.
+log_battery(){ # $1=epoch  $2=pct  $3=charging(true/false)  $4=eta_minutes (optional)
+  local e="" n
+  [ -n "${4:-}" ] && e=",\"eta_minutes\":$4"
+  printf '{"ts":%d,"cam":"%s","battery":%d,"charging":%s%s}\n' "$1" "$CAM_LABEL" "$2" "$3" "$e" \
+    >> "$BATTERY_LOG" 2>/dev/null || return 0
+  n=$(wc -l < "$BATTERY_LOG" 2>/dev/null || echo 0)
+  if [ "${n:-0}" -gt $((BATTERY_LOG_MAX_LINES + 100)) ]; then
+    tail -n "$BATTERY_LOG_MAX_LINES" "$BATTERY_LOG" > "$BATTERY_LOG.tmp" 2>/dev/null && mv -f "$BATTERY_LOG.tmp" "$BATTERY_LOG" 2>/dev/null
+  fi
+  return 0
+}
+
 write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
   local rec now bat pct chg eta extra="" hb="${2:-0}"
   [ "$1" = 1 ] && rec=true || rec=false
@@ -378,6 +398,10 @@ write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
     [ "$hb" = 1 ] && update_battery_history "$pct" "$chg"
     if eta=$(compute_battery_eta "$pct"); then
       extra="${extra},\"discharge_pct_per_h\":${eta% *},\"eta_minutes\":${eta#* }"
+    fi
+    # Sampled on the heartbeat only, for the same reason as BATTERY_HIST above: a cadence, not a burst.
+    if [ "$hb" = 1 ]; then
+      if [ -n "$eta" ]; then log_battery "$now" "$pct" "$chg" "${eta#* }"; else log_battery "$now" "$pct" "$chg"; fi
     fi
     BATTERY_UNKNOWN=0
     # Track how long the phone has been at 100 % while charging so the app can signal "safe to

@@ -245,6 +245,35 @@ eq "upward blip is filtered out"  "10.00" "$rate"
 eq "a single sample yields no estimate" "" "$(compute_battery_eta 80)"
 
 # =============================================================================================
+describe "battery.jsonl — the uploaded battery series the app graphs (heartbeat only, capped)"
+# =============================================================================================
+# The app's battery graph had 1-2 h straight-line holes: only the overwritten status.json snapshot was
+# published, and the app fetched it whenever Android let it. Each heartbeat reading must now land in
+# battery.jsonl with the SAME ts as that write's status.json "updated" (the app dedups on it).
+export BATTERY_LOG="$SANDBOX/battery.jsonl"; : > "$BATTERY_LOG"
+_real_readers=$(declare -f read_battery read_rssi read_link)
+read_battery(){ echo "57 false"; }
+read_rssi(){ return 1; }; read_link(){ return 1; }
+: > "$BATTERY_HIST"
+write_status 1 1
+eq "a heartbeat appends one reading"        "1" "$(wc -l < "$BATTERY_LOG")"
+eq "…with the status.json updated as its ts" "$(jf updated "$(cat "$HEALTH_FILE")")" "$(jf ts "$(cat "$BATTERY_LOG")")"
+eq "…the battery %"                          "57" "$(jf battery "$(cat "$BATTERY_LOG")")"
+eq "…and the charging flag"                  "false" "$(js charging "$(cat "$BATTERY_LOG")")"
+write_status 0
+eq "a recording transition does NOT append" "1" "$(wc -l < "$BATTERY_LOG")"
+read_battery(){ return 1; }
+write_status 1 1
+eq "an unreadable battery appends nothing"  "1" "$(wc -l < "$BATTERY_LOG")"
+BATTERY_LOG_MAX_LINES=5; : > "$BATTERY_LOG"
+for i in $(seq 1 120); do echo "{\"ts\":$i}" >> "$BATTERY_LOG"; done
+log_battery 999 50 true 120
+eq "battery.jsonl trimmed to the cap"       "5" "$(wc -l < "$BATTERY_LOG")"
+eq "…keeping the newest, with its ETA"      "120" "$(jf eta_minutes "$(tail -n 1 "$BATTERY_LOG")")"
+BATTERY_LOG_MAX_LINES=1100
+eval "$_real_readers"
+
+# =============================================================================================
 describe "sample_wifi — Wi-Fi telemetry (cache for status.json + capped wifi.jsonl)"
 # =============================================================================================
 # read_rssi shells out via `timeout`, which can't see a shell-function stub, so the radio read is

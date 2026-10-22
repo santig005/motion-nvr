@@ -153,13 +153,10 @@ class NewClipsWorker(context: Context, params: WorkerParameters) : CoroutineWork
             // Keep live view pointed at wherever the NVR found each camera, even with the app closed.
             runCatching { com.famviva.camara.data.CameraConfigStore(ctx).followNvrHosts(health) }
             // Record battery readings even while the app is closed, so the history (and the ETA fit)
-            // stays dense. Deduped by the heartbeat's `updated`, so it won't double-count the app's
-            // own foreground sampling.
-            val batteryHistory = BatteryHistoryStore(ctx)
-            health.forEach { h ->
-                val b = h.battery
-                if (b != null && h.updated > 0) batteryHistory.record(h.camera, h.updated, b, h.charging == true, h.etaMinutes)
-            }
+            // stays dense -- backfilling from the NVR's battery.jsonl whatever Android's deferral of
+            // this poll made us miss. Deduped by the heartbeat's `updated`, so it won't double-count
+            // the app's own foreground sampling.
+            com.famviva.camara.data.refreshBatteryHistory(BatteryHistoryStore(ctx), drive, health)
             val now = System.currentTimeMillis() / 1000
             // A camera switched off in the app (cameras.json) raises nothing: no "no signal", no
             // "not reporting". Everything else is named by its alias ("Pasillo Interior").

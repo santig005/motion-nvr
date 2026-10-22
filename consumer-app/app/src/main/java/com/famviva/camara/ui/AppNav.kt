@@ -4581,9 +4581,9 @@ private fun TrendPointDetail(series: TrendSeries, pt: TrendPoint) {
 }
 
 /**
- * Battery-level over time, from the app's own local time series (each reading it saw from the NVR's
- * status.json heartbeat). Reachable by tapping the camera status line. Resolution is bounded by how
- * often the app checks the camera, so it fills in gradually with use.
+ * Battery-level over time, from the app's own local time series: every ~20-min NVR heartbeat, the
+ * ones the app saw live plus the ones it backfilled from the NVR's battery.jsonl. Reachable by tapping
+ * the camera status line. Holes (NVR silent, or history from before the backfill) show as breaks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -4830,17 +4830,23 @@ private fun BatteryGraph(samples: List<BatterySample>, modifier: Modifier) {
                 val tl = measurer.measure("$g", style = TextStyle(color = labelColor, fontSize = 9.sp))
                 drawText(tl, topLeft = Offset(leftPad - tl.size.width - 4f, y(g) - tl.size.height / 2f))
             }
-            // Area + line
+            // Area + line, one run per stretch of continuous data: a hole longer than BATTERY_GAP_SEC is
+            // left empty rather than bridged by a straight line that looks like a real reading.
             val pts = samples.map { Offset(x(it.epochSec), y(it.battery)) }
-            val area = Path().apply {
-                moveTo(pts.first().x, topPad + plotH); pts.forEach { lineTo(it.x, it.y) }
-                lineTo(pts.last().x, topPad + plotH); close()
-            }
-            drawPath(area, fillColor)
-            val line = Path().apply {
-                moveTo(pts.first().x, pts.first().y); pts.drop(1).forEach { lineTo(it.x, it.y) }
-            }
-            drawPath(line, lineColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            com.famviva.camara.data.splitAtGaps(samples.indices.toList(), com.famviva.camara.data.BATTERY_GAP_SEC) { samples[it].epochSec }
+                .forEach { run ->
+                    val rp = run.map { pts[it] }
+                    if (rp.size == 1) { drawCircle(lineColor, radius = 2.dp.toPx(), center = rp[0]); return@forEach }
+                    val area = Path().apply {
+                        moveTo(rp.first().x, topPad + plotH); rp.forEach { lineTo(it.x, it.y) }
+                        lineTo(rp.last().x, topPad + plotH); close()
+                    }
+                    drawPath(area, fillColor)
+                    val line = Path().apply {
+                        moveTo(rp.first().x, rp.first().y); rp.drop(1).forEach { lineTo(it.x, it.y) }
+                    }
+                    drawPath(line, lineColor, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
             // X axis time ticks (first / middle / last)
             listOf(0, samples.size / 2, samples.size - 1).distinct().forEach { i ->
                 val s = samples[i]
