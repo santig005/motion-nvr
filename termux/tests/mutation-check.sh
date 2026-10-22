@@ -104,6 +104,10 @@ mutate "power-cycle: daily cap" record-preroll.sh run-tests.sh \
 mutate "power-cycle: only when wedged" record-preroll.sh run-tests.sh \
   's/(log_event recording unreachable "no ping \$\{downfor\}s"\n)/$1    power_cycle_camera "\$downfor"\n/s'
 
+# The wedge clock back at "end of the first failed run": every wedge waits 45-75 s longer for its cycle.
+mutate "wedge clock: anchored on the last segment" record-preroll.sh run-tests.sh \
+  's/(  if \[ "\$m" -gt 0 \] && \[ "\$m" -le)/  m=0\n$1/s'
+
 printf '\n\033[1mPer-camera telemetry (multi-camera step 1, 2026-09-26)\033[0m\n'
 
 # Back at CAMERAS_DIR root, two keepers rewrite the same file and drop each other's lines.

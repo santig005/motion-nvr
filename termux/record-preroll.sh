@@ -121,7 +121,12 @@ STALE_SECS="${STALE_SECS:-75}"                   # no new segment for > this => 
 # only a camera reboot clears it (verified 2026-07-27: a ~12h wedge, HTTP/ping alive, RTSP dead;
 # hammering the HTTP snapshot did NOT un-stick it; it cleared only on a real reboot). These gate the
 # wedged-camera classifier + reboot hook in the segmenter.
-WEDGE_AFTER_SECS="${WEDGE_AFTER_SECS:-360}"      # continuous produced=0 this long while the camera still pings => RTSP wedged (reboot candidate)
+# 240, not the original 360 (2026-10-22): over 26 days of events.jsonl, every capture outage that
+# cleared on its own was over in < 200 s (36 under 150 s, three of 152/156/198 s, none at 240-360 s),
+# while all 7 real wedges sat dead until power-cycled. The extra two minutes bought no safety -- they
+# were just two more minutes of not recording, on every wedge. 240 also lands before the watchdog's
+# 300 s detector-blind restart, so a wedge is power-cycled instead of first being restarted uselessly.
+WEDGE_AFTER_SECS="${WEDGE_AFTER_SECS:-240}"      # continuous produced=0 this long while the camera still pings => RTSP wedged (reboot candidate)
 REBOOT_EVERY_SECS="${REBOOT_EVERY_SECS:-600}"    # min gap between camera-reboot attempts (avoid reboot loops)
 WEDGE_RETRY_SECS="${WEDGE_RETRY_SECS:-60}"       # once classified wedged, retry at this slow cadence (the 5s dance changes nothing and costs battery)
 # Power-cycle lever for a wedged camera (e.g. a smart plug). Empty = alert only, as before. The command
@@ -607,6 +612,18 @@ seg_stalled(){
   [ "$((now - m))" -ge "$SEG_STALL_SECS" ]
 }
 
+# When did the camera actually stop producing? The wedge clock used to start when the first FAILED run
+# ended -- after a stall-kill (SEG_STALL_SECS) or an RTSP timeout -- so it ran 45-75 s behind reality
+# and every wedge waited that much longer for its power-cycle. The newest segment in the ring is the
+# last thing the camera delivered; anchor on it. Anything older than WEDGE_AFTER_SECS (a ring pruned
+# during a long outage, clock oddities) falls back to `now`, the old behaviour.
+fail_anchor(){ # $1 = now ; prints the epoch the produced=0 spell should count from
+  local now="$1" newest m=0
+  newest=$(ls -t "$RING_DIR"/seg_*.mp4 2>/dev/null | head -1)
+  [ -n "$newest" ] && m=$(stat -c %Y "$newest" 2>/dev/null || echo 0)
+  if [ "$m" -gt 0 ] && [ "$m" -le "$now" ] && [ "$((now - m))" -lt "$WEDGE_AFTER_SECS" ]; then echo "$m"; else echo "$now"; fi
+}
+
 # Who answers at CAM_HOST? camera-locate.py's verdict (ok|denied|closed|silent|unreachable); empty when
 # the helper is missing or fails, which keeps the old behaviour (ping alone decides).
 cam_identity(){
@@ -697,10 +714,11 @@ power_cycle_camera(){ # $1 = seconds we've been failing continuously
 segmenter_loop(){
   local sfails=0 t0 ran delay mode="2K" src probe last_2k now subcap flaps="" flapn=0 d1h="" d1hn=0
   local fpid sustained stallkill newest produced firstfail=0 last_reboot=0 segst segsince
-  # Inherit the failing-since watermark. WEDGE_AFTER_SECS (360s) is LONGER than the watchdog's restart
-  # cadence during an incident (~368s), so starting this at 0 every time meant the wedge classifier
-  # restarted its clock just before it would have fired -- for 10 hours straight on 2026-08-26. The
-  # timer has to outlive the process the watchdog kills, or it can never reach its own threshold.
+  # Inherit the failing-since watermark. When WEDGE_AFTER_SECS was 360 s it was LONGER than the
+  # watchdog's restart cadence during an incident (~368 s), so starting this at 0 every time meant the
+  # wedge classifier restarted its clock just before it would have fired -- for 10 hours straight on
+  # 2026-08-26. It is 240 s now, but the watchdog still restarts sessions for other reasons (relocation,
+  # a blind detector), so the timer must keep outliving the process it kills.
   read -r segst segsince firstfail < "$SEG_STATE" 2>/dev/null || true
   firstfail="${firstfail:-0}"
   case "$firstfail" in ''|*[!0-9]*) firstfail=0;; esac
@@ -785,7 +803,7 @@ segmenter_loop(){
       printf '0 0\n' > "$WEDGE_STATE" 2>/dev/null || true    # a segment landed => not wedged (any more)
       printf 'UP %s 0\n' "$now" > "$SEG_STATE" 2>/dev/null || true
     else
-      [ "$firstfail" = 0 ] && firstfail="$now"
+      [ "$firstfail" = 0 ] && firstfail=$(fail_anchor "$now")
       printf 'DOWN %s %s\n' "$firstfail" "$firstfail" > "$SEG_STATE" 2>/dev/null || true
       if [ "$((now - firstfail))" -ge "$WEDGE_AFTER_SECS" ] && [ "$((now - last_reboot))" -ge "$REBOOT_EVERY_SECS" ]; then
         reboot_camera "$((now - firstfail))"; last_reboot="$now"

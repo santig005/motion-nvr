@@ -466,6 +466,17 @@ eq "no segment at all past the grace = stalled"   "stalled" "$(st 1000 1100)"
 touch -d @500 "$RING_DIR/seg_old.mp4"
 eq "a previous run's segment doesn't count"       "stalled" "$(st 1000 1100)"
 eq "…but the grace still applies to a new run"    "live"    "$(st 1000 1020)"
+describe "fail_anchor — the wedge clock starts at the last segment, not at the first failed run"
+# Counting from the end of the first failed run made every wedge wait an extra stall-kill/RTSP timeout
+# (45-75 s) before its power-cycle. The newest segment is when the camera really stopped.
+WEDGE_AFTER_SECS=240; rm -f "$RING_DIR"/seg_*.mp4
+eq "no segment at all → now (old behaviour)"       "2000" "$(fail_anchor 2000)"
+touch -d @1940 "$RING_DIR/seg_last.mp4"
+eq "last segment 60s ago → the clock starts there" "1940" "$(fail_anchor 2000)"
+touch -d @1700 "$RING_DIR/seg_last.mp4"
+eq "older than the wedge window → now"             "2000" "$(fail_anchor 2000)"
+touch -d @2100 "$RING_DIR/seg_last.mp4"
+eq "a segment from the future → now"               "2000" "$(fail_anchor 2000)"
 RING_DIR="$SAVED_RING"
 
 # =============================================================================================
