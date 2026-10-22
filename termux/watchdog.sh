@@ -39,6 +39,9 @@ declare -A CAM_OFF=()                             # per camera: 1 while it is di
 LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}"  # finds a camera by its RTSP creds when its IP changed (see relocate_camera)
 RELOCATE_EVERY="${RELOCATE_EVERY:-600}"           # min seconds between relocation attempts per camera (each is a /24 port sweep)
 declare -A RELOC_LAST=()                          # per camera: epoch of the last relocation attempt
+PHONE_POWER_PY="${PHONE_POWER_PY:-$HOME/phone-power.py}"     # charges THIS phone through its smart plug (see charger_tick)
+PHONE_PLUG_CONF="${PHONE_PLUG_CONF:-$HOME/.phone-plug.json}" # opt-in: no config file => no charger control at all
+PHONE_POWER_EVERY="${PHONE_POWER_EVERY:-300}"                # seconds between charge-control passes
 mkdir -p "$(dirname "$LOG")"
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
 
@@ -326,12 +329,26 @@ kick_blind_detector(){ # $1=cam  $2=ring_dir
   ensure_session "$cam" "$(cam_cmd "$cam")"
 }
 
+# CHARGER (2026-10-21). The phone asks its own smart plug for power: on at <= PHONE_CHARGE_LOW %, off at
+# >= PHONE_CHARGE_HIGH % (phone-power.py auto; thresholds read from the environment, so they can live in
+# watchdog.env). It replaces a fixed plug schedule that was found OFF, with the phone discharging, in
+# the middle of its own charging window. Runs in the background, one pass at a time, so a slow
+# termux-api or a LAN sweep for a moved plug never delays camera supervision.
+CHG_PID=""
+charger_tick(){
+  [ -r "$PHONE_PLUG_CONF" ] && [ -r "$PHONE_POWER_PY" ] || return 0
+  [ -n "$CHG_PID" ] && kill -0 "$CHG_PID" 2>/dev/null && return 0
+  ( PHONE_CHARGE_LOW="${PHONE_CHARGE_LOW:-35}" PHONE_CHARGE_HIGH="${PHONE_CHARGE_HIGH:-85}" \
+      timeout 180 python3 "$PHONE_POWER_PY" auto >> "$LOG" 2>&1 ) &
+  CHG_PID=$!
+}
+
 # Test hook: `WATCHDOG_LIB=1 . watchdog.sh` loads the functions without entering the supervision
 # loop, so the recovery ladder above can be unit-tested. Must stay the last line before the loop.
 [ "${WATCHDOG_LIB:-0}" = 1 ] && return 0
 
 log "=== watchdog starts (checks every ${INTERVAL}s; segmenter kick at ${STALE_KICK}s; detector kick at ${DET_BLIND_KICK}s; cams: ${CAMS}) ==="
-last_registry=0
+last_registry=0; last_charger=0
 while true; do
   termux-wake-lock 2>/dev/null || true                      # idempotent: keeps the lock
   pgrep -x sshd >/dev/null 2>&1 || { sshd 2>/dev/null && log "▶ revived sshd"; }
@@ -342,6 +359,9 @@ while true; do
     supervise_cam "$cam"
   done
   ensure_session cloud "cd ~ && exec ./cloud-sync.sh"
+  if [ "$(( $(date +%s) - last_charger ))" -ge "$PHONE_POWER_EVERY" ]; then
+    charger_tick; last_charger=$(date +%s)
+  fi
   trim_log
   sleep "$INTERVAL"
 done

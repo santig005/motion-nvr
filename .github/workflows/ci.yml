@@ -33,6 +33,9 @@ jobs:
       - name: Unit tests — find a camera that changed IP (python)
         run: python3 termux/tests/test-camera-locate.py
 
+      - name: Unit tests — phone charges itself through its smart plug (python)
+        run: python3 termux/tests/test-phone-power.py
+
       - name: Mutation check
         run: bash termux/tests/mutation-check.sh
 
