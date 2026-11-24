@@ -138,10 +138,21 @@ REBOOT_MAX_PER_DAY="${REBOOT_MAX_PER_DAY:-6}"
 REBOOT_STATE="$RING_DIR/.reboots"                 # "<YYYYMMDD> <count today> <last attempt epoch>"
 CAM_HOST="${CAM_HOST:-$(printf '%s' "$RTSP_MAIN" | sed -E 's#^[a-z]+://([^@]*@)?([^:/]+).*#\2#')}"  # camera IP/host for ping + control
 LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}" # "is the device at CAM_HOST really this camera?" (RTSP creds); see reboot_camera
+# Who's on the LAN at the moment a wedge is classified (2026-11-23): a congestion investigation found
+# the culprit for one outage only because someone was awake to check the router; a second, earlier
+# outage the same morning went unexplained. ROUTER_SNAPSHOT_PY empty = feature off (no router creds
+# configured). Fire-and-forget: backgrounded + time-limited so a slow/unreachable router (plausibly
+# the very thing causing the wedge) can never stall recovery.
+ROUTER_SNAPSHOT_PY="${ROUTER_SNAPSHOT_PY:-$HOME/router-snapshot.py}"
+ROUTER_SNAPSHOT_LOG="${ROUTER_SNAPSHOT_LOG:-$OUT_DIR/wedge_snapshots.jsonl}"
+snapshot_lan_on_wedge(){ # $1=reason
+  [ -n "$ROUTER_SNAPSHOT_PY" ] && [ -r "$ROUTER_SNAPSHOT_PY" ] || return 0
+  ( timeout 15 python3 "$ROUTER_SNAPSHOT_PY" "$1" "$ROUTER_SNAPSHOT_LOG" >>"$LOG" 2>&1 & )
+}
 HEARTBEAT_SECS="${HEARTBEAT_SECS:-1200}"         # periodic status.json refresh (heartbeat + battery), ~20min
 WIFI_LOG="${WIFI_LOG:-$OUT_DIR/wifi.jsonl}"                     # dense Wi-Fi time series, per camera (depth 2); rides cloud-sync's *.jsonl lane; keeper is its ONLY writer
 WIFI_SAMPLE_SECS="${WIFI_SAMPLE_SECS:-120}"                      # how often to sample the Wi-Fi radio. Fine enough to correlate an RTSP wedge with RF (20min was useless for that); cheap on a charging phone
-WIFI_MAX_LINES="${WIFI_MAX_LINES:-2000}"                         # line cap on wifi.jsonl (~2.8 days at 120s); bounds the re-upload cost over the very weak link it exists to diagnose
+WIFI_MAX_LINES="${WIFI_MAX_LINES:-43200}"                        # line cap on wifi.jsonl (~60 days at 120s, more in practice -- gaps during outages stretch a line's real coverage past the nominal interval, same reason the old 2000-line cap actually held ~5-6 days, not the 2.8 its comment claimed). 2026-11-23: a wedge-pattern investigation needed Wi-Fi context from weeks back and the old cap had already thrown it away
 LINK_PINGS="${LINK_PINGS:-20}"                                   # pings to the camera per Wi-Fi sample (0.2s apart -> ~4s); 20 gives 5% loss resolution. 0 disables the link probe
 BATTERY_HIST="${BATTERY_HIST:-$HOME/.battery_hist_$CAM_LABEL}"   # local-only (NOT uploaded): recent (epoch,pct) while discharging
 BATTERY_LOG="${BATTERY_LOG:-$OUT_DIR/battery.jsonl}"             # UPLOADED battery series, one line per heartbeat (depth 2, rides cloud-sync's *.jsonl lane); the app backfills its graph from it
@@ -663,7 +674,7 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
   # cadence for as long as the camera stays stuck, and events.jsonl is a small, trimmed budget that a
   # repeating alert would burn (2026-08-26: 1475 lines in 4.5h left only ~4h of history).
   local prev; read -r prev _ 2>/dev/null < "$WEDGE_STATE" || prev=0
-  [ "${prev:-0}" = 1 ] || log_event recording wedged "rtsp dead ${downfor}s, host up"
+  [ "${prev:-0}" = 1 ] || { log_event recording wedged "rtsp dead ${downfor}s, host up"; snapshot_lan_on_wedge wedged; }
   # Publish it for the keeper -> status.json -> app. Before this, the classifier's verdict lived ONLY
   # in the local log: on 2026-08-12 it printed "REBOOT REQUIRED" 68 times over ~11h and nothing that
   # could reach the user ever learned about it.

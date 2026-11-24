@@ -295,7 +295,7 @@ WIFI_MAX_LINES=5; : > "$WIFI_LOG"
 for i in $(seq 1 300); do echo "{\"ts\":$i}" >> "$WIFI_LOG"; done
 sample_wifi                              # 301 lines > cap+200 -> trim to newest 5
 eq "wifi.jsonl trimmed to the cap"      "5"     "$(wc -l < "$WIFI_LOG")"
-WIFI_MAX_LINES=2000
+WIFI_MAX_LINES=43200
 
 # =============================================================================================
 describe "parse_ping / link probe — the RSSI Android freezes while the screen is off"
