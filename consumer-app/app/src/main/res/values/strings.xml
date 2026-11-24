@@ -458,6 +458,7 @@
     <string name="health_camera_moved">%s: changed its network address — looking for it (back on its own in a few minutes)</string>
     <string name="health_camera_wedged">%s: the camera is wedged — unplug it and plug it back in</string>
     <string name="health_detector_down">%s: recording but NOT detecting — no videos are being saved</string>
+    <string name="health_net_degraded">%s: Wi-Fi link trending bad — expect a few minutes of drops if it keeps up</string>
     <string name="health_no_signal">%s: no signal (not recording)</string>
     <string name="health_not_reporting">%s: not reporting (check the phone)</string>
     <string name="health_low_battery">%1$s: low battery %2$d%% (plug it in)</string>

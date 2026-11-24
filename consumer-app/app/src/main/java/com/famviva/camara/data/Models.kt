@@ -275,6 +275,14 @@ data class CameraHealth(
     val camHost: String? = null,
     /** Another device answers at the camera's old IP: it moved and the NVR is looking for it. */
     val cameraMoved: Boolean = false,
+    /** The NVR classified the Wi-Fi link DEGRADED: several consecutive samples (loss or p90 latency)
+     *  over threshold, well before anything actually drops (see classify_net in record-preroll.sh).
+     *  An early-warning signal, distinct from [cameraWedged]/[ok] — recording can be perfectly fine
+     *  while this is true. 2026-11: every congestion episode that month was found by reading
+     *  wifi.jsonl by hand after the fact; this is what "while it is happening" looks like instead. */
+    val netDegraded: Boolean = false,
+    /** Epoch (s) the degraded trend started; 0/null if unknown. */
+    val netDegradedSince: Long? = null,
 ) {
     /** Coarse Wi-Fi quality from [rssi] (dBm): GOOD ≥ −60, OK −60..−70, WEAK < −70. null when the NVR
      *  doesn't report signal. This house's −66/−68 link sits right at the OK/WEAK boundary. */

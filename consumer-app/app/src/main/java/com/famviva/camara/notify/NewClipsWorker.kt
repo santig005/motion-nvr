@@ -174,6 +174,10 @@ class NewClipsWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     h.blindWhileRecording -> ctx.getString(R.string.health_detector_down, name)
                     !h.ok -> ctx.getString(R.string.health_no_signal, name)
                     h.isStale(now) -> ctx.getString(R.string.health_not_reporting, name)
+                    // Lowest priority: an early warning, not a failure. Only shown when nothing more
+                    // severe is already covering it -- a wedge or outage already implies the network
+                    // may be why, and this would just repeat that.
+                    h.netDegraded -> ctx.getString(R.string.health_net_degraded, name)
                     else -> null
                 }
             }

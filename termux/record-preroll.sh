@@ -94,6 +94,11 @@ RING_DET_POLL="${RING_DET_POLL:-10}"              # how often to look for new se
 RING_DET_SCALE="${RING_DET_SCALE:-640:360}"       # downscale before analysis: 2.5x cheaper, same crop/threshold as the RTSP detector
 RING_DET_STATE="$RING_DIR/.ring_det"              # ring detector -> log/status: "1 <since>" while it is the one detecting
 WEDGE_STATE="$RING_DIR/.wedge_state"              # segmenter -> keeper: "1 <since_epoch>" while the camera is classified WEDGED
+NET_STATE="$RING_DIR/.net_state"                  # keeper: "1 <since_epoch>" while classify_net calls the link DEGRADED (see classify_net)
+NET_DEGRADED_LOSS_PCT="${NET_DEGRADED_LOSS_PCT:-15}"  # a wifi.jsonl sample counts BAD at/above this link_loss_pct
+NET_DEGRADED_P90_MS="${NET_DEGRADED_P90_MS:-150}"     # ...or at/above this link_p90_ms. 100% loss omits p90 entirely (link_json) and always counts BAD
+NET_DEGRADED_SAMPLES="${NET_DEGRADED_SAMPLES:-3}"     # this many consecutive BAD samples (~WIFI_SAMPLE_SECS apart) -> DEGRADED
+NET_RECOVERED_SAMPLES="${NET_RECOVERED_SAMPLES:-2}"   # this many consecutive clean samples -> clears it
 # Segmenter capture health, PERSISTED so it survives a watchdog restart: "<UP|DOWN|INIT> <since> <firstfail>".
 # Two jobs in one file. (a) It gives the keeper a real up/down signal for the segmenter lane, distinct
 # from `recording` (which measures the ring's OUTPUT; this measures whether the capture session itself
@@ -145,7 +150,7 @@ LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}" # "is the device at CAM_HOST re
 # the very thing causing the wedge) can never stall recovery.
 ROUTER_SNAPSHOT_PY="${ROUTER_SNAPSHOT_PY:-$HOME/router-snapshot.py}"
 ROUTER_SNAPSHOT_LOG="${ROUTER_SNAPSHOT_LOG:-$OUT_DIR/wedge_snapshots.jsonl}"
-snapshot_lan_on_wedge(){ # $1=reason
+snapshot_lan(){ # $1=reason (e.g. "wedged", "network_degraded")
   [ -n "$ROUTER_SNAPSHOT_PY" ] && [ -r "$ROUTER_SNAPSHOT_PY" ] || return 0
   ( timeout 15 python3 "$ROUTER_SNAPSHOT_PY" "$1" "$ROUTER_SNAPSHOT_LOG" >>"$LOG" 2>&1 & )
 }
@@ -380,6 +385,59 @@ sample_wifi(){
   if [ "${n:-0}" -gt $((WIFI_MAX_LINES + 200)) ]; then
     tail -n "$WIFI_MAX_LINES" "$WIFI_LOG" > "$WIFI_LOG.tmp" 2>/dev/null && mv -f "$WIFI_LOG.tmp" "$WIFI_LOG" 2>/dev/null
   fi
+  [ -n "$LAST_LINK_LOSS" ] && classify_net
+}
+
+# Is the link trending bad BEFORE anything actually drops? Every 2026-11 congestion episode this
+# month was found the same way: reading wifi.jsonl by hand, after the fact, because nothing surfaced
+# the trend while it was happening — only an actual outage (recording down, or a wedge) ever alerted
+# anyone. This looks at the last few samples sample_wifi already wrote and classifies DEGRADED when
+# several in a row are bad, well before 75s-no-segment or the 240s wedge timer would even start.
+#
+# Level-triggered off wifi.jsonl itself (already persisted), not an in-RAM counter: the same lesson as
+# WEDGE_STATE (2026-08-26) — a watchdog restart must not reset how many bad samples have been seen.
+# Separate enter/clear sample counts (3 bad to flag it, 2 clean to clear) so it doesn't chatter right
+# at the threshold. 100% loss omits link_p90_ms entirely (link_json) and always counts as bad.
+classify_net(){
+  local now tail_n lines total idx from_end loss p90 bad state since lasted
+  local bad_in_degraded_window=0 clean_in_recover_window=0
+  now=$(date +%s)
+  tail_n=$NET_DEGRADED_SAMPLES; [ "$NET_RECOVERED_SAMPLES" -gt "$tail_n" ] && tail_n=$NET_RECOVERED_SAMPLES
+  lines=$(grep '"link_loss_pct"' "$WIFI_LOG" 2>/dev/null | tail -n "$tail_n")
+  [ -n "$lines" ] || return 0
+  total=$(printf '%s\n' "$lines" | wc -l)
+  idx=0
+  while IFS= read -r line; do
+    idx=$((idx + 1))
+    loss=$(printf '%s' "$line" | grep -o '"link_loss_pct":[0-9]*' | grep -o '[0-9]*$')
+    p90=$(printf '%s' "$line" | grep -o '"link_p90_ms":[0-9]*' | grep -o '[0-9]*$')
+    if [ "${loss:-0}" -ge "$NET_DEGRADED_LOSS_PCT" ] || [ -z "$p90" ] || [ "${p90:-0}" -ge "$NET_DEGRADED_P90_MS" ]; then
+      bad=1
+    else
+      bad=0
+    fi
+    from_end=$((total - idx + 1))
+    [ "$from_end" -le "$NET_DEGRADED_SAMPLES" ] && [ "$bad" = 1 ] && bad_in_degraded_window=$((bad_in_degraded_window + 1))
+    [ "$from_end" -le "$NET_RECOVERED_SAMPLES" ] && [ "$bad" = 0 ] && clean_in_recover_window=$((clean_in_recover_window + 1))
+  done <<EOF
+$lines
+EOF
+  read -r state since < "$NET_STATE" 2>/dev/null
+  if [ "$total" -ge "$NET_DEGRADED_SAMPLES" ] && [ "$bad_in_degraded_window" = "$NET_DEGRADED_SAMPLES" ]; then
+    if [ "${state:-0}" != 1 ]; then
+      printf '1 %s\n' "$now" > "$NET_STATE" 2>/dev/null || true
+      log "📶 network DEGRADED (last ${NET_DEGRADED_SAMPLES} Wi-Fi samples: loss>=${NET_DEGRADED_LOSS_PCT}% or p90>=${NET_DEGRADED_P90_MS}ms)"
+      log_event network degraded "${NET_DEGRADED_SAMPLES} samples at/over loss${NET_DEGRADED_LOSS_PCT}%/p90${NET_DEGRADED_P90_MS}ms"
+      snapshot_lan network_degraded
+    fi
+  elif [ "$total" -ge "$NET_RECOVERED_SAMPLES" ] && [ "$clean_in_recover_window" = "$NET_RECOVERED_SAMPLES" ]; then
+    if [ "${state:-0}" = 1 ]; then
+      lasted=$((now - ${since:-now}))
+      printf '0 0\n' > "$NET_STATE" 2>/dev/null || true
+      log "📶 network recovered (clean for ${NET_RECOVERED_SAMPLES} samples)"
+      log_event network recovered "lasted ${lasted}s"
+    fi
+  fi
 }
 
 # The battery series the app graphs. Until 2026-10-21 the only battery the NVR published was the
@@ -483,6 +541,13 @@ write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
     [ "${wf:-0}" = 1 ] && extra="${extra},\"camera_wedged\":true,\"wedged_since\":${wsince:-0}"
     # 2 = another device answers at CAM_HOST: the camera moved (DHCP) and the watchdog is looking for it.
     [ "${wf:-0}" = 2 ] && extra="${extra},\"camera_moved\":true,\"moved_since\":${wsince:-0}"
+  fi
+  # Sustained Wi-Fi trend (several bad samples in a row, see classify_net) — an EARLY signal distinct
+  # from an actual outage: this can be true while recording_ok stays true. "Watch this", not "broke".
+  if [ -r "$NET_STATE" ]; then
+    local nf nsince
+    read -r nf nsince < "$NET_STATE" 2>/dev/null
+    [ "${nf:-0}" = 1 ] && extra="${extra},\"net_degraded\":true,\"net_degraded_since\":${nsince:-0}"
   fi
   # Wi-Fi signal from the cached periodic sample (sample_wifi does the single radio read, every
   # WIFI_SAMPLE_SECS). Emitted on EVERY status write — including the ok<->down transition — so the
@@ -674,7 +739,7 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
   # cadence for as long as the camera stays stuck, and events.jsonl is a small, trimmed budget that a
   # repeating alert would burn (2026-08-26: 1475 lines in 4.5h left only ~4h of history).
   local prev; read -r prev _ 2>/dev/null < "$WEDGE_STATE" || prev=0
-  [ "${prev:-0}" = 1 ] || { log_event recording wedged "rtsp dead ${downfor}s, host up"; snapshot_lan_on_wedge wedged; }
+  [ "${prev:-0}" = 1 ] || { log_event recording wedged "rtsp dead ${downfor}s, host up"; snapshot_lan wedged; }
   # Publish it for the keeper -> status.json -> app. Before this, the classifier's verdict lived ONLY
   # in the local log: on 2026-08-12 it printed "REBOOT REQUIRED" 68 times over ~11h and nothing that
   # could reach the user ever learned about it.

@@ -363,6 +363,59 @@ write_status 1
 eq "a stale link sample is not published" "" "$(jf link_loss_pct "$(cat "$HEALTH_FILE")")"
 
 # =============================================================================================
+describe "classify_net — a trend alert, before anything actually drops (2026-11-24)"
+# =============================================================================================
+# Every November congestion episode was found by reading wifi.jsonl BY HAND, after the fact. This
+# turns "several bad samples in a row" into a signal of its own, debounced so one noisy ping (seen
+# even on healthy days) can't flap it, and persisted (NET_STATE) so a watchdog restart mid-episode
+# doesn't lose the count — the exact 2026-08-26 lesson applied to a new classifier.
+wline(){ printf '{"ts":%s,"cam":"out","link_loss_pct":%s%s}\n' "$1" "$2" "${3:+,\"link_p90_ms\":$3}"; }
+: > "$WIFI_LOG"; : > "$NET_STATE"
+NET_DEGRADED_SAMPLES=3; NET_RECOVERED_SAMPLES=2
+NET_DEGRADED_LOSS_PCT=15; NET_DEGRADED_P90_MS=150
+
+flag(){ cut -d' ' -f1 "$NET_STATE" 2>/dev/null; }
+
+wline 1 0 10   >> "$WIFI_LOG"; LAST_LINK_LOSS=0;  classify_net
+wline 2 20 180 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+eq "one bad sample does not flag it"        "" "$(flag)"
+wline 3 25 200 >> "$WIFI_LOG"; LAST_LINK_LOSS=25; classify_net
+eq "two in a row still does not (need 3)"   "" "$(flag)"
+wline 4 30 220 >> "$WIFI_LOG"; LAST_LINK_LOSS=30; classify_net
+eq "three BAD samples in a row -> flagged"  "1" "$(flag)"
+
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+wline 2 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+wline 3 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+eq "100% loss (p90 omitted) counts as bad"  "1" "$(flag)"
+
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 20 300 >> "$WIFI_LOG"
+wline 2 20 300 >> "$WIFI_LOG"
+wline 3 20 300 >> "$WIFI_LOG"
+LAST_LINK_LOSS=20; classify_net
+since_before="$(cut -d' ' -f2 "$NET_STATE")"
+eq "already-flagged does not refire"        "1" "$(flag)"
+write_status 1
+eq "status.json carries the flag"           "true" "$(js net_degraded "$(cat "$HEALTH_FILE")")"
+eq "…with a since timestamp"                "$since_before" "$(jf net_degraded_since "$(cat "$HEALTH_FILE")")"
+wline 4 0 5 >> "$WIFI_LOG"; LAST_LINK_LOSS=0; classify_net
+eq "one clean sample does not clear it yet" "1" "$(flag)"
+wline 5 0 5 >> "$WIFI_LOG"; LAST_LINK_LOSS=0; classify_net
+eq "two clean samples clear it"             "0 0" "$(cat "$NET_STATE")"
+write_status 1
+eq "status.json drops the flag once clear"  "" "$(js net_degraded "$(cat "$HEALTH_FILE")")"
+
+# A restart mid-episode must not erase the count: classify_net reads wifi.jsonl itself, not an
+# in-RAM tally, so two fresh bad samples on top of one already on disk still complete the window.
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 20 300 >> "$WIFI_LOG"   # as if written just before a restart
+wline 2 20 300 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+wline 3 20 300 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+eq "the pre-restart sample still counts"    "1" "$(flag)"
+
+# =============================================================================================
 describe "per-service health accounting — the 2026-08-26 lesson"
 # =============================================================================================
 # The old accounting only ever credited an outage at the moment it CLOSED, from an in-RAM watermark.
