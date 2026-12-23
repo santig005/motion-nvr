@@ -5,7 +5,7 @@ an RTSP IP camera, using **Termux + ffmpeg + bash**. It records the 2K main stre
 into a ring buffer and keeps only the segments around motion — detected cheaply on the 360p
 sub-stream — so every clip includes **pre-roll** (the seconds before the trigger).
 
-> Design and rationale: see [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
+> Design and rationale: see [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Scripts
 

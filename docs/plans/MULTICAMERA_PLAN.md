@@ -1,8 +1,8 @@
 # Multi-camera — design draft and open decisions
 
-Status: **discussion draft, NOT approved and NOT started.** Written 2026-08-02 to capture the
-requirements and the trade-offs so the design conversation can resume cold. Nothing here is settled;
-the open questions at the end are the point of the document.
+Status: **historical requirements draft, 2026-08-02.** Most of it has since been built, following
+[`MULTICAMERA_ARCHITECTURE.md`](MULTICAMERA_ARCHITECTURE.md); it is kept for the three-state model and the
+capacity measurements. It describes the system as it was that day, when nothing here had been started.
 
 ## The actual situation
 
@@ -173,7 +173,7 @@ Drive storage. Local storage is not the issue (37 GB free on the NVR; the consum
 
 **Consequence for the roadmap:** the moment a genuine 3–4 camera setup is wanted, the NVR phone is no
 longer the right host. That — not electricity cost — is the argument that would justify the mini PC
-in `ROADMAP.md` step 5. Testing camera #2 temporarily is well within reach; a permanent four-camera
+in [`ROADMAP.md`](../ROADMAP.md) step 5. Testing camera #2 temporarily is well within reach; a permanent four-camera
 install is not, on this hardware.
 
 ## Open questions (the actual agenda for the next conversation)
@@ -203,4 +203,4 @@ install is not, on this hardware.
 `status.json`, wedge/unreachable classifier) · `consumer-app/.../data/DriveClient.kt`
 (`listClips`, `uploadFavorites`, `fetchCameraHealth`) · `consumer-app/.../data/Models.kt` (`Clip`,
 `CameraHealth`) · `consumer-app/.../ui/AppNav.kt` (`CameraStatusCard`, Storage screen).
-Drive layout: `Cameras/<cam>/YYYY/MM/DD/mt_*.mp4` — see `ARCHITECTURE.md`.
+Drive layout: `Cameras/<cam>/YYYY/MM/DD/mt_*.mp4` — see [`ARCHITECTURE.md`](../ARCHITECTURE.md).

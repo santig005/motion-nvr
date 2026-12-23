@@ -48,8 +48,8 @@ A 5 s loop that:
 - **Builds clips.** For each *ready* motion window (its end is now in completed segments), it
   concatenates the overlapping segments and produces one clip:
   - **Pre/post-roll** come from including neighbouring segments.
-  - **Gap-split:** if a camera dropout left a hole between segments (consecutive segment starts more
-    than ~2 segment-lengths apart), the window is rendered as *separate* clips instead of one clip
+  - **Gap-split:** if a camera dropout left a hole between segments (the next one starts more than
+    `SEG_TIME + 2` s after the previous one *ended*), the window is rendered as *separate* clips instead of one clip
     that silently time-jumps across the missing footage.
   - **Content-based tail trim:** it profiles the concatenated 2K once to find the *last real motion*
     and cuts the clip at `last_motion + TAIL_PAD`. This removes the dead tail and is immune to the
@@ -178,9 +178,10 @@ estimate, reset on every charging transition since the slope changes.
 
 A small single-Activity **Jetpack Compose** app (`consumer-app/`). Design choices:
 
-- **Source of truth is Drive, not a server.** The clips are already uploaded, so the app is a pure
-  read-only Drive client — no backend to run. Auth is the Google Authorization API with the
-  `drive.readonly` scope; the access token is cached and refreshed on 401.
+- **Source of truth is Drive, not a server.** The clips are already uploaded, so the app is just a
+  Drive client — no backend to run. Auth is the Google Authorization API with
+  `drive.readonly`, plus `drive.file` so it can write its own two small files (`favorites.json`,
+  `cameras.json`); the access token is cached and refreshed on 401.
 - **Listing.** `files.list` with `name contains 'mt_'` returns clips *and* their sibling `mt_*.jpg`
   thumbnails; the app pairs them by base name and enriches each clip with `metrics.csv`
   (exact duration, motion intensity). Everything about a clip — date, time, day-period — is derived
@@ -209,11 +210,12 @@ A small single-Activity **Jetpack Compose** app (`consumer-app/`). Design choice
   on boot) keeps the state fresh between polls, and the 15-min poll's distance check stays on as a
   fallback because the OS drops geofences. Alerts can additionally be gated by a **minimum motion
   intensity** (all / medium+ / strong only, fail-open when a clip has no metric yet).
-- **On-device detection (people / vehicle / animal).** A TFLite EfficientDet (COCO) model runs over
-  the thumbnail the app already downloads and labels each clip. The label persists (`LabelStore`,
+- **On-device detection (people / vehicle / animal).** A TFLite EfficientDet (COCO) model samples
+  several frames across each new clip and labels it with the most important thing seen in any of them,
+  falling back to the thumbnail when the video can't be read. The label persists (`LabelStore`,
   JSON — same offline-build constraint as `CatalogStore`) and drives a 👤 badge on the card, a "People
   only" list filter, and an optional people-only alert gate; a one-tap **backfill** classifies the
-  archived thumbnails (newest first, with a progress bar). Post-hoc over the thumbnail loses nothing
+  archived thumbnails (newest first, with a progress bar). Classifying after the fact loses nothing
   here — the pipeline is already ~2 min end-to-end, so a second of inference is invisible. It **never
   gates recording** (only what's shown/announced) and **fails open**: with no model on the device the
   feature is simply dormant and every alert passes. The model is fetched separately, not a build input.
@@ -244,7 +246,7 @@ A small single-Activity **Jetpack Compose** app (`consumer-app/`). Design choice
 [Frigate](https://frigate.video/) is a great free NVR with real AI object detection, and there's a
 config for it here. But it wants an always-on box with some horsepower (Pi 4/5 or an N100 mini-PC).
 The phone-based pipeline needs *zero* extra hardware and no AI accelerator; with the app's on-device
-classifier it now labels person/vehicle/animal too — just **post-hoc** (over the thumbnail, ~2 min
+classifier it now labels person/vehicle/animal too — just **post-hoc** (~2 min
 after the event) rather than in real time. Frigate remains the natural upgrade once a small always-on
 host is available and real-time, multi-camera detection is genuinely needed; the storage layout and
 the app don't have to change.
