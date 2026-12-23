@@ -1,119 +1,155 @@
-# Motion NVR — a phone-based, motion-triggered camera recorder
+# Motion NVR
 
-Turn an old Android phone into a always-on **NVR** for a cheap RTSP/Wi-Fi camera, and watch the
-motion clips from a companion Android app — **no cloud subscription**.
+*[Leer en español](README.es.md)*
 
-Most consumer Wi-Fi cameras only let you scroll back a day or two unless you pay a monthly fee.
-This project records the same live RTSP stream yourself, keeps only the moments with motion (with
-a few seconds of pre-roll), archives them to Google Drive, and serves them to a phone app that
-plays each clip in place.
+An old Android phone that works as a 24/7 motion-triggered video recorder for a cheap Wi-Fi camera, plus
+an Android app to watch the clips. No subscription, no server: ffmpeg and bash in
+[Termux](https://termux.dev/), Google Drive for storage, Kotlin and Jetpack Compose for the viewer.
 
-It runs on hardware you already own: the recorder is a **spare Android phone** running
-[Termux](https://termux.dev/) (ffmpeg + bash), and the viewer is a small **Kotlin / Jetpack
-Compose** app that now also runs a small **on-device object detector** over each clip — labelling
-*person / vehicle / animal* with no extra hardware and no AI accelerator. A heavier
-[Frigate](https://frigate.video/) path (real-time detection on a Raspberry Pi / mini-PC) remains an
-optional upgrade, not a requirement.
+![Twelve frames, one per second, of a clip cut by the recorder: five frames of empty scene, then a light block crossing it](docs/images/demo-clip.png)
 
-> Full design rationale in [`ARCHITECTURE.md`](ARCHITECTURE.md).
-> Where the project stands and what comes next: [`ROADMAP.md`](ROADMAP.md).
-> Plans in progress: [`LOCAL_ARCHIVE_PLAN.md`](LOCAL_ARCHIVE_PLAN.md) (shipped),
-> [`MULTICAMERA_PLAN.md`](MULTICAMERA_PLAN.md) (draft, open questions).
+*One clip cut by the real recorder, one frame per second. The scene is synthetic (no home footage is
+published here). Motion is only looked for in the middle of the frame, so everything before t=23 is
+footage from before the trigger. Reproduce it with [`demo/run-demo.sh`](demo/run-demo.sh).*
 
----
+## Why it is harder than it looks
 
-## What's in here
+- **The seconds before the trigger matter most, and by then it is too late to start recording.** So it
+  always records, and motion only decides what to keep.
+- **The phone cannot decode 2K around the clock.** So it records one stream and watches another.
+- **Cheap cameras fail in ways that look healthy.** They answer ping and accept connections while sending
+  no video. "Is the process alive?" is the wrong question; "did it produce anything?" is the right one.
+- **Nobody is there to restart it.** It has to recover from Wi-Fi drops, reboots, a hung camera, a full
+  Drive and a router that hands out new addresses.
 
+Those lessons were learned in production. [**docs/INCIDENTS.md**](docs/INCIDENTS.md) covers eleven real
+failures with the wrong theories left in, and is the best thing to read here after this page.
+
+## How it works
+
+```mermaid
+flowchart LR
+  cam["Wi-Fi camera<br/>(RTSP)"]
+  subgraph phone["Old phone, Termux"]
+    seg["Segmenter<br/>copies, no re-encode"]
+    ring[("Ring buffer<br/>last ~5 min")]
+    det["Detector<br/>frame difference"]
+    keep["Keeper<br/>cuts and trims clips"]
+    sync["cloud-sync<br/>upload queue, retention"]
+    dog["Watchdog"]
+  end
+  drive[("Google Drive")]
+  app["Android app"]
+  cam -->|"2K stream"| seg --> ring --> keep
+  cam -->|"360p stream"| det -->|"motion windows"| keep
+  ring -.->|"fallback if the<br/>360p stream dies"| det
+  keep -->|"mp4 + jpg + metrics"| sync --> drive --> app
+  cam -.->|"live view, direct"| app
+  dog -.->|"restarts what stops<br/>producing"| seg & det & sync
 ```
-termux/          The NVR: bash + ffmpeg scripts that run on the phone (or any Linux box)
-consumer-app/    Android viewer app (Kotlin, Compose, Media3, Google Drive)
-frigate/         Optional: Frigate NVR config for AI person/car detection on a Pi/mini-PC
-.env.example     Camera credential template (copy to .env, which is gitignored)
-```
 
-## How it works (at a glance)
+- **Pre-roll from a ring buffer.** The 2K stream is copied to disk all the time, in short segments that
+  are deleted after about five minutes unless motion claims them.
+- **Detect on the sub-stream.** Motion is a frame difference over a cropped area of the 360p stream,
+  about a fifth of the CPU of doing it on 2K (measured on the phone).
+- **Clips end when the motion does.** Each clip is profiled on the 2K footage and cut 2.5 s after the last
+  real movement. If the camera dropped out midway, you get two honest clips instead of one with a jump.
+- **Atomic writes.** Clips and thumbnails are written as `.part` and renamed, so a half-written file is
+  never uploaded. A first-finished, first-uploaded queue feeds Drive, with periodic scans as a safety net.
+- **Self-healing.** The watchdog revives dead sessions and a blind detector, with backoff and a limit on
+  attempts. If the 360p stream stays down, motion is searched for in the ring instead. A camera that
+  changed address is found again by its RTSP credentials, and a hung one can be power-cycled through a
+  smart plug.
+- **Detection on the viewing phone.** A small TFLite model labels each clip as person, vehicle, animal or
+  none. It filters what is shown and announced, never what is recorded, and if the model is missing every
+  alert goes through.
 
-```
-  ┌──────────────┐   RTSP 2K (ch0)  ┌────────────────────┐   mp4 + jpg    ┌──────────────┐
-  │  Wi-Fi camera│ ───────────────▶ │  Phone NVR (Termux)│ ─────────────▶ │ Google Drive │
-  │  (RTSP)      │   RTSP 360p(ch1) │  ffmpeg + bash     │   rclone sync  │              │
-  └──────────────┘ ───────────────▶ └────────────────────┘                └──────┬───────┘
-                     detect on 360p    ring buffer + keeper                        │ Drive API
-                     record on 2K      pre-roll, exact trim                        ▼
-                                                                          ┌──────────────────┐
-                                                                          │  Android viewer  │
-                                                                          │  app (Compose)   │
-                                                                          └──────────────────┘
-```
+The reasoning behind each choice is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-1. **Segmenter** records the 2K main stream continuously into a ring buffer (short segments,
-   outside the uploaded folder).
-2. **Detector** watches the cheap 360p sub-stream for motion (frame-difference on a cropped ROI) —
-   about ⅕ the CPU of decoding the 2K.
-3. **Keeper** takes the segments overlapping each motion window (so the **pre-roll** is already
-   captured), trims a tight clip by profiling the real motion on the 2K, writes a thumbnail and a
-   metrics row, and drops it into `Cameras/<cam>/YYYY/MM/DD/mt_*.mp4`.
-4. **cloud-sync** mirrors the tree to Google Drive with rclone and enforces local + cloud retention.
-5. A **watchdog** keeps everything alive across crashes and reboots.
-6. The **app** lists the clips straight from Drive (`drive.readonly`), groups them by day, shows
-   thumbnails / motion intensity / camera health, and streams each clip in-app.
+## The app
 
-## Quick start
+- Clips by day, with thumbnails, motion intensity, favorites, offline copies, and filters by camera or
+  "people only"
+- Live view straight from the cameras, as a grid when there are several
+- A health screen: what was recording, detecting and uploading, and when it was not, from 1 hour to 30 days
+- Alerts with a photo, optionally silent while you are at home, and separate ones when something breaks
+- Home-screen widget; English and Spanish
 
-### 1. Recorder (phone or Linux box)
-See [`termux/README.md`](termux/README.md). In short:
+## Try it without a camera
+
+This runs the unmodified recorder against a synthetic RTSP camera on your computer. You need bash, ffmpeg
+and [MediaMTX](https://github.com/bluenviron/mediamtx/releases) (tested with v1.23.0); it only listens on
+`127.0.0.1`.
+
 ```bash
-cp termux/cam.env.example ~/cam1.env    # edit with your RTSP URL (see .env.example)
-# install ffmpeg/tmux/openssh, then:
-tmux new-session -d -s cam1  "cd ~ && CAM_ENV=~/cam1.env exec ./record-preroll.sh"
-tmux new-session -d -s cloud "cd ~ && exec ./cloud-sync.sh"
+MEDIAMTX=/path/to/mediamtx bash demo/run-demo.sh 75     # Git Bash on Windows is slower: use 100
 ```
 
-### 2. Viewer app
-Open [`consumer-app/`](consumer-app/) in Android Studio and Sync. You'll need a Google OAuth
-client (Android) with the Drive API enabled — steps in
-[`consumer-app/README.md`](consumer-app/README.md). The app UI supports **English and Spanish**
-(switchable in-app).
+```
+06:29:38 ▶ detector connected (ch1)
+06:29:44 ✅ recording (fresh segments)
+06:29:56 ►► motion (event open)
+06:30:04 ■■ event closed (1798007396..1798007400); the keeper will preserve its segments
+06:30:12 📊 mt_20261223_062952_demo.mp4 dur=12.000000s yavg_max=36.728 motion_frames=13 -> gallery
+```
 
-### 3. (Optional) Frigate for AI detection
-See [`frigate/`](frigate/): point it at the same RTSP URLs and run `docker compose up -d`.
+## Set it up for real
 
-## Highlights
+**Recorder**, on the phone, in Termux. [termux/README.md](termux/README.md) has the full steps, including
+surviving reboots:
 
-- **Pre-roll without wasting CPU** — record the 2K, detect on the 360p; a ring buffer means every
-  clip includes the seconds before the trigger with ~0 latency.
-- **Content-based tail trimming** — clips end a couple of seconds after the *last real motion*
-  measured on the 2K, not on a fixed timer, so there's no dead footage.
-- **Atomic writes** — clips/thumbnails are written to `.part` and renamed, so the uploader never
-  ships a half-written file.
-- **On-device detection (no extra hardware)** — a small TFLite object detector runs over each clip's
-  thumbnail (which the app already downloads) and labels it *person / vehicle / animal / none*. That
-  drives a **👤 badge** on the card, a **"People only" filter**, and a **people-only alert gate** — so
-  the gallery of mostly shadows/insects/rain becomes the handful of clips that are a person. It never
-  decides what gets *recorded*, only what gets *announced/shown*, and **fails open** (no model → all
-  alerts pass). A one-tap **backfill** labels the existing history too.
-- **Self-healing** — a watchdog revives the recorder, uploader, wake-lock and sshd; a boot script
-  restarts everything after a reboot; camera "stuck" (wedged) states are classified and surfaced with
-  staggered backoff; a **blind detector is auto-restarted**, and if the RTSP detector stays down the
-  NVR **falls back to scanning the recording ring** so motion is still caught during the outage.
-- **Health surfacing & observability** — the NVR writes `status.json` (recording fresh? battery?
-  charging? recording in 2K or 360p? detector alive? camera wedged? disk low? **Wi-Fi RSSI?**) which
-  the app turns into banners and notifications. A **Salud** screen adds a per-service coverage timeline
-  (1h → 30d zoom) reconstructed from an `events.jsonl` outage log, plus a **Wi-Fi signal trend** chart
-  from a dense `wifi.jsonl` series — so a weak link can be correlated with the drops it causes.
-- **More than a viewer** — the app also does a **live RTSP view** (SD/2K, fullscreen, works remotely
-  over Tailscale), **live snapshots**, **photo alerts** that open the live view, presence-based
-  **Home/Away** alerting (manual or by location), offline downloads, a storage breakdown, favorites,
-  and per-camera battery forecasts.
+```bash
+pkg install -y ffmpeg tmux openssh grep rclone python
+git clone https://github.com/santig005/motion-nvr && cd motion-nvr/termux
+cp cam.env.example ~/cam1.env      # edit it: your camera's RTSP address, user and password
+cp *.sh camera-locate.py ~/ && chmod +x ~/*.sh
+termux-setup-storage
+rclone config                      # create a Google Drive remote called "gdrive"
+~/boot-start-cam.sh                # starts the watchdog, which starts everything else
+```
 
-## Notes
+**App.** Open [`consumer-app/`](consumer-app/) in Android Studio. It needs your own Google OAuth client;
+the steps are in [consumer-app/README.md](consumer-app/README.md).
 
-- The camera is only reachable on the LAN, so the recorder must run on the same network.
-- Credentials live only in a local `.env` / `cam.env` (gitignored) — see `.env.example`.
-- The pipeline is plain **RTSP**, so it works with any camera that exposes a main + sub stream.
-  The specific camera this project was built and validated against is a **FAMVIVA** 2K (AJCloud
-  platform) Wi-Fi camera — its two streams are `ch0` (2K, recording) and `ch1` (360p, detection).
+**Frigate** (optional). [`frigate/`](frigate/) has a starting config, in case you have an always-on
+computer and want real-time object detection.
+
+## Tests
+
+```bash
+bash termux/tests/run-tests.sh          # clip boundaries, wedge handling, health accounting
+bash termux/tests/test-watchdog.sh      # recovery ladder
+bash termux/tests/test-cloud-sync.sh    # upload queue and logs
+python3 termux/tests/test-camera-locate.py
+python3 termux/tests/test-camera-power.py
+python3 termux/tests/test-phone-power.py
+bash termux/tests/mutation-check.sh     # puts 42 fixed bugs back, one by one; the tests must catch each
+```
+
+They need no camera, phone or network: 284 checks in all. [CI](.github/workflows/ci.yml) runs them on
+every push, along with the demo above, the app build and 65 JVM tests.
+
+## Limitations
+
+- The recorder has to be on the camera's network, and the phone should stay plugged in.
+- Motion means changed pixels. Shadows, insects and rain also make clips; the on-device labels hide that
+  noise but do not remove it, and their accuracy has not been measured.
+- Alerts for new clips come from a poll every 15 minutes or so, not from a push.
+- An entry-level phone handles about two cameras.
+- Built and used with one camera model (FAMVIVA, on the AJCloud platform). It should work with any camera
+  that offers a main and a secondary RTSP stream, but only that one has been tried.
+- The app asks for read access to the whole Drive, because the clips are uploaded by another program.
+
+## Repository
+
+```
+termux/         the recorder: bash, ffmpeg and a few Python helpers, with their tests
+consumer-app/   the Android app (Kotlin, Compose, Media3)
+demo/           the recorder against a synthetic camera
+docs/           architecture, incidents, roadmap and design plans
+frigate/        optional Frigate configuration
+```
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+[MIT](LICENSE)
