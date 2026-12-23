@@ -13,8 +13,13 @@ first — twice by confident argument that measurement then destroyed — and tw
 (2026-07-18 and 2026-07-27, joined later by part of 2026-08-16) are worth more than the rest precisely
 because the alarm was wrong, or the obvious fix was investigated and rejected.
 
-Commit SHAs refer to this repository. Where a change was deployed to the phone but is not yet
-committed, that is stated.
+Commit SHAs refer to this repository. Addresses and device identifiers are placeholders; where only the
+last octet matters, the original one is kept. If you only read three entries, read
+[3](#3-2026-07-18--5-hours-without-reporting-the-alarm-was-wrong) (the alarm was wrong),
+[5](#5-2026-07-27--camera-wedged-12-h-and-the-obvious-fix-that-was-discarded) (the obvious fix was
+built, tested and thrown away) and
+[10](#10-2026-08-26--a-camera-wedge-the-dashboard-reported-as-healthy) (five safeguards disarmed by one
+mistake), then the [cross-cutting patterns](#cross-cutting-patterns).
 
 ## Summary
 
@@ -27,10 +32,10 @@ committed, that is stated.
 | 5 | 2026-07-27 | Camera wedged 12 h | ~12 h barely recording | Camera's own RTSP subsystem hung; nothing phone-side can fix it. **HTTP nudge tested and discarded** | `5de12b7`, `5af9a78` |
 | 6 | 2026-08-01 | 21 h outage | 21 h 10 m not recorded, 10 h 47 m of it with the phone powered on | Phone unplugged (trivial) + Android restricted Termux, so Termux:Boot never ran (systemic) | `ab5a750` |
 | 7 | 2026-08-12 | Recording but blind | 4 h 20 m of clean 2K, 0 clips | Detector health scored by run duration; every failure cleared the bar | `26854fe`, `63d2ef8` |
-| 8 | 2026-08-14 | "Drive full" | Uploads stopped ~08:30; 4.8 GiB of phantom usage | Retention deleted to the Drive **trash**, which still counts against quota | uncommitted (working tree) |
+| 8 | 2026-08-14 | "Drive full" | Uploads stopped ~08:30; 4.8 GiB of phantom usage | Retention deleted to the Drive **trash**, which still counts against quota | `230fc8e` |
 | 9 | 2026-08-16 | Three separate outages in one day | 13 h 40 m blind; 18 zero-second clips since July; 20 min at a dead IP | (a) camera globally degraded + watchdog blind to the detector, (b) truncated segment read as duration 0, (c) camera moved by DHCP | `c4ebe40`, `0b6b112`, `063c1d9` |
-| 10 | 2026-08-26 | Camera wedge reported as healthy | 10 h 17 m with no clips, while status.json said "recording in 2K" | Camera RTSP wedged (as 07-27); every detector of it lived in RAM the watchdog kept restarting | uncommitted (working tree) |
-| 11 | 2026-09-29 | "I switched the camera on and it never came back" | 8 h 3 m of Camara2 switched on and not recording; live view dead | Camera re-leased a new IP (.23 → .19) after 40 h unplugged; `cam2.env` and the app hold IPs literally — third time (see 9c) | this commit (NVR deployed 2026-09-30) |
+| 10 | 2026-08-26 | Camera wedge reported as healthy | 10 h 17 m with no clips, while status.json said "recording in 2K" | Camera RTSP wedged (as 07-27); every detector of it lived in RAM the watchdog kept restarting | `a3e542c` |
+| 11 | 2026-09-29 | "I switched the camera on and it never came back" | 8 h 3 m of Camara2 switched on and not recording; live view dead | Camera re-leased a new IP (.23 → .19) after 40 h unplugged; `cam2.env` and the app hold IPs literally — third time (see 9c) | `aef30de` (NVR deployed 2026-09-30) |
 
 ---
 
@@ -180,7 +185,7 @@ effect under test).
 ## 4. 2026-07-20 — Clips split in two
 
 **Symptom.** Single motion events arriving as two clips: a stray 1–2 s pre/post-roll fragment (often
-`frames=0`) plus the real clip a few seconds later. The clearest example — a woman mopping —
+`frames=0`) plus the real clip a few seconds later. The clearest example — someone mopping —
 came out as `mt_150443` (2 s) and `mt_150446` (20.5 s), seamless across 15:04:46, verified frame by
 frame.
 
@@ -259,7 +264,7 @@ that was down starts recording again, because the operator's job is now "reboot 
 loop needs a closing signal.
 
 *Reverse-engineering follow-up, for the record.* The P2P reboot was pursued far enough to be costed
-honestly. Discovery works (`f1 30` LanSearch → `f1 41` carrying DID `SPTG1JA8NRRPN9ZF`), but the camera
+honestly. Discovery works (`f1 30` LanSearch → `f1 41` carrying DID `<device id>`), but the camera
 uses a non-standard handshake variant (`f1 45`/`f1 46` where `aiopppp` expects `f1 42`) and moves
 commands onto a **TCP** channel on port 13723 rather than the UDP path the public libraries assume.
 Framing is `[len16 BE][54 00][token/seq][encrypted payload]`; the reboot packet is identified (88 bytes)
@@ -427,7 +432,7 @@ The phone had not rebooted (uptime 8 d).
 | Hypothesis | How it died |
 |---|---|
 | Samsung Doze / App Standby (only active while unplugged, and the phone was on battery in that window) | **Retracted.** An app exempt from battery optimisation keeps network access in Doze; Doze has maintenance windows and there were *zero* successes in 3.5 h; and Doze exits on movement or plug-in. Termux was already unrestricted on that phone. |
-| A Wi-Fi repeater with a second BSSID | Ruled out: `MARTIN_ELIECER` has a single BSSID, same OUI as the router's 5 GHz radio → direct connection. |
+| A Wi-Fi repeater with a second BSSID | Ruled out: the network has a single BSSID, same OUI as the router's 5 GHz radio → direct connection. |
 | "Move the phone to 5 GHz" (recommendation D1) | Impossible: the SM-A035M is 802.11 b/g/n, **2.4 GHz only**. The recommendation was invalid, and this is also why "internet came back at 9:32" was true on 5 GHz while the NVR stayed dark on 2.4. |
 | The camera has wedged again (`.2` pings but gives no RTSP) | **No.** See the DHCP trap below — a real wedge *accepts* the connection and returns `Invalid data`; this was `Connection refused` with zero open ports, neither 80 nor 554. |
 
@@ -441,15 +446,14 @@ it reconnected in the instant the screen was switched on. Android stops scanning
 and only behaves this way on battery, which is why it had never happened before. Termux cannot repair
 it: `setWifiEnabled()` has been blocked for non-system apps since Android 10.
 
-**A new diagnostic trap.** After the channel change the camera moved from `192.168.101.2` to
-`192.168.101.3` by DHCP, and another device (a randomised, locally-administered MAC) took `.2`. The
+**A new diagnostic trap.** After the channel change the camera moved from `192.168.1.2` to
+`192.168.1.3` by DHCP, and another device (a randomised, locally-administered MAC) took `.2`. The
 symptom was deceptive: `.2` answered ping but refused every port, which reads as an AJCloud wedge and
 is not one. The camera was perfectly healthy at its new address the whole time. It was found by
 sweeping the LAN for port 554 from the phone. **Rule adopted: if the camera "pings but gives no RTSP",
 sweep the LAN for 554 before assuming a wedge.**
 
-**Fix.** Deployed live and validated the same day, but **still uncommitted** in the working tree of
-`fix/detector-blind-recording`:
+**Fix.** Deployed live and validated the same day; committed later as `230fc8e`:
 - trash emptied (`Used` 14.001 → 9.214 GiB, `Trashed` → 0; the upload backlog drained 56 → 86 clips);
 - `--drive-use-trash=false` on both `rclone delete` calls — validated by the 14:37 sweep leaving the
   trash at 0 B and usage down to 9.126 GiB;
@@ -590,7 +594,7 @@ as `read_battery()` omitting its field on 2026-08-01.
 **Symptom.** No clips for about 20 minutes; `No route to host`.
 
 **Root cause.** After a ~30-minute internet outage the router restarted and the camera moved from
-`192.168.101.3` back to `192.168.101.2` — it had already gone `.2` → `.3` between 08-14 and 08-16.
+`192.168.1.3` back to `192.168.1.2` — it had already gone `.2` → `.3` between 08-14 and 08-16.
 `cam1.env` holds the address literally, so the NVR was calling an IP that no longer existed.
 
 **Diagnosis.** LAN sweep (`.1`, `.2`, `.4`, `.13`, `.18` alive) plus `ffprobe` against each candidate;
@@ -664,7 +668,7 @@ log shows the same three lines repeating for ten hours.
 One counter came out correct: `rec_sub_s`, 23 322 s. It was the only one accrued **per tick and
 persisted** instead of credited on an edge. That contrast is the whole design lesson.
 
-**Fix.** (deployed 2026-08-26 23:27–23:38, five 5-second recording gaps; uncommitted at time of writing)
+**Fix.** (deployed 2026-08-26 23:27–23:38, five 5-second recording gaps; committed as `a3e542c`)
 
 - Health is asserted only from observed evidence. `INIT` is a real third state, counted as neither up
   nor down, and startup no longer writes `2K` / `OK` / `not wedged` into the state files.
@@ -713,16 +717,16 @@ and the `up` side have to be evidence-based; curing one by asserting the other j
 
 ## 11. 2026-09-29 — "I switched the camera on and it never came back"
 
-**Symptom.** After ~40 h switched off, the user switched Camara2 ("Habitacion") back on in the app at
+**Symptom.** After ~40 h switched off, the user switched Camara2 back on in the app at
 23:28. It never recorded, and live view retried forever. Next morning: still nothing.
 
 **Hypotheses ruled out.** *The NVR gave up reading the on/off switch* — the user's first theory. No:
 `cameras.json` was written at 23:28:46 and the watchdog logged `Camara2 re-enabled in the app` and
 revived the session at 23:31:18, the normal ~2.5 min. *The camera wedged* — no: it didn't even ping.
 
-**Root cause.** The camera was healthy at **192.168.101.19** (found by its MAC in the PC's ARP table;
+**Root cause.** The camera was healthy at **192.168.1.19** (found by its MAC in the PC's ARP table;
 RTSP answered 640x360 with cam2's creds). `cam2.env` and the app's live-view config both said `.23`.
-The C-Data router has no DHCP reservations and a 24 h lease, so a camera off for longer than a day comes
+The router has no DHCP reservations and a 24 h lease, so a camera off for longer than a day comes
 back somewhere else. The same reshuffle moved the smart plug (.22 → .3) and the PC (.9 → .11). The
 watchdog saw it all night — 280 lines of `camera .23 does not ping — external fault` — and had no
 action for it. Third occurrence of 9c; that entry had predicted it.

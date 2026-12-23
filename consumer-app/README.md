@@ -9,7 +9,8 @@ The UI is available in **English and Spanish**, switchable at runtime from the t
 ## Architecture
 
 - **Source:** Google Drive (clips are already uploaded there by `termux/cloud-sync.sh`).
-- **Auth:** Google Authorization API → OAuth access token with the `drive.readonly` scope.
+- **Auth:** Google Authorization API → OAuth access token with `drive.readonly`, plus `drive.file`
+  to write its own two small files (`favorites.json`, `cameras.json`).
 - **Listing:** Drive REST v3 (`files.list`, `name contains 'mt_'`); pairs each clip with its
   sibling `mt_*.jpg` thumbnail and enriches it from `metrics.csv` (exact duration, motion intensity).
 - **Playback:** Media3/ExoPlayer, progressive streaming of `?alt=media` with an
@@ -23,8 +24,8 @@ The UI is available in **English and Spanish**, switchable at runtime from the t
 - **Offline & storage:** optional auto-download (off / Wi-Fi / + mobile data), a local-vs-Drive
   storage breakdown, and starrable favorites that survive batch deletes.
 - **Battery:** per-camera history chart and a "lasts until" ETA.
-- **Detection (on-device):** a TFLite EfficientDet (COCO) model classifies each clip's thumbnail
-  (person / vehicle / animal / none). Drives a **👤 badge**, a **"People" list filter**, and a
+- **Detection (on-device):** a TFLite EfficientDet (COCO) model samples several frames of each new clip
+  (or its thumbnail, if the video can't be read) and labels it person / vehicle / animal / none. Drives a **👤 badge**, a **"People" list filter**, and a
   people-only **alert gate**; a "Label history" action **backfills** the archive (newest first, with a
   progress bar). Never gates recording; **fails open** (no model on the device → dormant, alerts pass).
 - **Health:** reads each camera's `status.json` and surfaces the *actionable* states — camera down /
@@ -59,7 +60,7 @@ Without this, sign-in fails. Do it once with the Google account that **stores th
    - Create (or pick) a project.
    - **APIs & Services → Library →** enable **Google Drive API**.
    - **OAuth consent screen:** type *External*, mode *Testing*. Add your email (and anyone who will
-     use the app) under **Test users**. Scope: `drive.readonly`.
+     use the app) under **Test users**. Scopes: `drive.readonly` and `drive.file`.
    - **Credentials → Create credentials → OAuth client ID → Android:**
      - Package name: `com.famviva.camara`
      - SHA-1: the one from step 1.
@@ -80,11 +81,10 @@ gradlew :app:assembleDebug
 ## Roadmap
 
 - Instant push (FCM) instead of the ~15-min WorkManager poll (needs a Firebase project).
-- Distinguish clips per camera (today it groups every `mt_`; premature with one camera).
 - Make the archive **searchable by label** ("people at night last week") and add a daily **story**
   summary — Phases 2–3 of on-device detection.
 
-Done since this list was written: OS geofencing for away mode (with the poll kept as fallback),
+Done since this list was written: per-camera clips, filters and live grid, OS geofencing for away mode (with the poll kept as fallback),
 bottom-tab navigation, Salud screen with the coverage timeline + **Wi-Fi signal trend**, alert
 intensity gating, home-screen widget, the per-day thumbnail filmstrip, and **on-device
 person/vehicle/animal detection** (badge, "People" filter, people-only alerts, history backfill) —

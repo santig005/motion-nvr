@@ -5,7 +5,7 @@ an RTSP IP camera, using **Termux + ffmpeg + bash**. It records the 2K main stre
 into a ring buffer and keeps only the segments around motion — detected cheaply on the 360p
 sub-stream — so every clip includes **pre-roll** (the seconds before the trigger).
 
-> Design and rationale: see [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
+> Design and rationale: see [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ## Scripts
 
@@ -15,13 +15,17 @@ sub-stream — so every clip includes **pre-roll** (the seconds before the trigg
 | `cloud-sync.sh` | Uploads the camera tree to Google Drive with rclone and enforces local/cloud retention. |
 | `watchdog.sh` | Self-healing loop: keeps the wake-lock, sshd, and the `cam1`/`cloud` tmux sessions alive. |
 | `boot-start-cam.sh` | Robust startup after a reboot (Termux:Boot runs it); launches the watchdog. |
+| `camera-locate.py` | Finds a camera whose IP changed: sweeps the /24 for RTSP and keeps the one host that accepts this camera's credentials. Used by the watchdog. |
+| `camera-power.py` | Optional: power-cycles a wedged camera through a Tuya smart plug, over the LAN. Set as `CAM_POWER_CMD`. |
+| `phone-power.py` | Optional: charges the NVR phone through a CozyLife smart plug (on at 35 %, off at 85 %). Run by the watchdog when `~/.phone-plug.json` exists. |
 | `clip-metrics.sh` | Offline tool: recompute per-clip motion metrics to compare detector settings. |
 | `detect-log.sh` | Offline tool: log motion events only (no recording), to compare two detectors/streams. |
 | `latency-report.sh` | Diagnostic: reports real end-to-end latency (motion → clip built → uploaded to Drive) for recent clips, from data already on disk/in logs. |
 
 ## Requirements on the phone
 1. **Termux** (from F-Droid or GitHub, NOT the Play Store) — no Google account required.
-2. Packages: `pkg install -y ffmpeg tmux openssh grep`. Optional: `termux-api` (battery reporting).
+2. Packages: `pkg install -y ffmpeg tmux openssh grep rclone python`. Optional: `termux-api` (battery and
+   Wi-Fi reporting) and, only for `camera-power.py`, `pip install tinytuya`.
 3. Same Wi-Fi as the camera. **Disable the Wi-Fi random MAC** (use the device MAC); with a random
    MAC Android may return `No route to host` to the camera.
 
@@ -29,7 +33,8 @@ sub-stream — so every clip includes **pre-roll** (the seconds before the trigg
 ```bash
 # on the phone (Termux)
 cp cam.env.example ~/cam1.env         # then edit ~/cam1.env with your real RTSP URL (never commit it)
-cp record-preroll.sh cloud-sync.sh watchdog.sh boot-start-cam.sh ~/ && chmod +x ~/*.sh
+cp record-preroll.sh cloud-sync.sh watchdog.sh boot-start-cam.sh camera-locate.py ~/ && chmod +x ~/*.sh
+rclone config                         # create a Google Drive remote named "gdrive" (or set RCLONE_REMOTE in ~/cloud.env)
 termux-setup-storage                  # so clips land in shared storage (Gallery/VLC visible)
 ```
 

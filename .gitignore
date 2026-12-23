@@ -19,6 +19,9 @@ frigate/storage/
 *.png
 snapshot.jpg
 roi.jpg
+demo/out/
+# Only drawings and frames of the synthetic demo scene go here, never camera footage.
+!docs/images/*.png
 
 # --- logs / scratch ---
 *.log

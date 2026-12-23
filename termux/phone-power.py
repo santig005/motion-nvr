@@ -24,7 +24,7 @@ CozyLife local protocol (verified 2026-10-21 on pid O28YAL, fw 1.0.2): TCP 5555,
 way, no auth. cmd 0 = device info (did, mac), cmd 2 = query, cmd 3 = set. Attr "1" is the relay:
 write 255 for on / 0 for off; it reads back 1 / 0.
 
-Config (private, never committed): ~/.phone-plug.json   {"did": "...", "ip": "192.168.101.30"}
+Config (private, never committed): ~/.phone-plug.json   {"did": "...", "ip": "192.168.1.30"}
 The router has no DHCP reservations, so the plug is identified by its did, not its IP: if the saved
 IP doesn't answer as that did, the /24 is swept on port 5555 and the new IP is remembered.
 Exit: 0 = ok (auto: nothing to do or action confirmed); 1 = failed; 2 = usage.

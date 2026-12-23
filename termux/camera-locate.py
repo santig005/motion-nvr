@@ -6,7 +6,7 @@
 
 URL is the camera's RTSP URL with its credentials (the RTSP_DETECT/RTSP_MAIN of its camN.env).
 
-Why this exists (2026-09-29): the router (C-Data, no DHCP reservations, 24 h leases) gave Camara2 a
+Why this exists (2026-09-29): the router (no DHCP reservations, 24 h leases) gave Camara2 a
 new address after it spent 40 h unplugged -- .23 became .19 -- and camN.env hardcodes the IP, so the
 camera came back on, the app switched it on, and the NVR spent 8 h knocking on an empty address.
 

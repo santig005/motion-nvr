@@ -675,7 +675,7 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
 # Cut and restore the camera's power via CAM_POWER_CMD, at most once per REBOOT_EVERY_SECS and
 # REBOOT_MAX_PER_DAY times a day -- both read from disk, so no restart can reset them. Returns 0 only
 # when the command was actually run and succeeded. (The P2P reboot the vendor app uses was captured
-# 2026-07-28 but can't be replayed: per-session tokens + unknown cipher; see INCIDENTS.md.)
+# 2026-07-28 but can't be replayed: per-session tokens + unknown cipher; see docs/INCIDENTS.md.)
 power_cycle_camera(){ # $1 = seconds we've been failing continuously
   [ -n "$CAM_POWER_CMD" ] || return 1
   local now day rday=0 rcount=0 rlast=0 rc
