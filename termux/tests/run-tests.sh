@@ -504,6 +504,22 @@ eq "an open outage carries into the new day" "2000" "$ACC_sync_SINCE"
 eq "…with the new day's counters reset"      "0"    "$ACC_sync_DOWN"
 
 # =============================================================================================
+describe "events not yet turned into clips survive a restart (2026-12-24)"
+# =============================================================================================
+# $1 = pending list before, $2 = marks of clips being built. Re-sources the script, as a restart does.
+restart(){ ( R="$SANDBOX/ring-restart"; rm -rf "$R"; mkdir -p "$R/.building"
+  printf "$1" > "$R/.motion_windows"; for m in $2; do : > "$R/.building/$m"; done
+  RING_DIR="$R"; RECORD_PREROLL_LIB=1 . "$SUT" >/dev/null 2>&1
+  printf '%s|%s' "$(tr '\n' ';' < "$R/.motion_windows")" "$(ls "$R/.building" | wc -l | tr -d ' ')" ); }
+eq "pending events are kept"                           "100 105;200 210;|0" "$(restart '100 105\n200 210\n' '')"
+eq "a clip cut off halfway is owed again"              "100 105;|0"         "$(restart '' '100_105')"
+eq "the same event on both sides is built once"        "100 105;200 210;|0" "$(restart '200 210\n100 105\n' '100_105')"
+eq "nothing pending → empty list"                      "|0"                 "$(restart '' '')"
+eq "a half-written line is dropped"                    "100 105;|0"         "$(restart '100 105\n1798' '')"
+res=$( mkdir -p "$BUILD_DIR"; build_clip(){ echo "$1 $2 $3|$(ls "$BUILD_DIR")"; }; PREROLL=4; POSTROLL=12; build_window 100 105 seg; ls "$BUILD_DIR" | wc -l | tr -d ' ' )
+eq "the mark exists while building and goes away after" "96 117 seg|100_105 0" "$(echo $res)"
+
+# =============================================================================================
 describe "wedge_due — time with the camera out of reach does not count (2026-12-24)"
 # =============================================================================================
 # $1=now $2=failing since $3=ping (0 ok / 1 no) on each earlier run, as "epoch:ping" words
@@ -549,8 +565,10 @@ RING_DIR="$SAVED_RING"
 # =============================================================================================
 describe "power_cycle_camera — the smart-plug lever, with guards that survive restarts"
 mkdir -p "$(dirname "$LOG")"
-REBOOT_STATE="$SANDBOX/.reboots"; REBOOT_EVERY_SECS=600; REBOOT_MAX_PER_DAY=2
+REBOOT_STATE="$SANDBOX/.reboots"; REBOOT_EVERY_SECS=600; REBOOT_FAST_PER_DAY=2; REBOOT_SLOW_MAX_SECS=3600
 CYCLES="$SANDBOX/cycles"; : > "$CYCLES"
+SLOWED="$SANDBOX/slowed"; : > "$SLOWED"; eval "real_$(declare -f log_event)"
+log_event(){ echo "$2" >> "$SLOWED"; }
 FAKE_NOW=10000; FAKE_DAY=20260925
 date(){ case "${1:-}" in +%s) echo "$FAKE_NOW";; +%Y%m%d) echo "$FAKE_DAY";; *) command date "$@";; esac; }
 ncycles(){ grep -c . "$CYCLES"; }
@@ -569,12 +587,24 @@ eq "not again inside REBOOT_EVERY_SECS"           "1" "$(ncycles)"
 FAKE_NOW=10700; power_cycle_camera 1100
 eq "after the gap it may cycle again"             "2" "$(ncycles)"
 FAKE_NOW=11400; power_cycle_camera 1800
-eq "the daily cap stops a power-cycling loop"     "2" "$(ncycles)"
-FAKE_NOW=12100; power_cycle_camera 2500
-eq "…and stays stopped for the day"               "2" "$(ncycles)"
-FAKE_DAY=20260926; FAKE_NOW=90000; power_cycle_camera 400
-eq "a new day restores the budget"                "3" "$(ncycles)"
+eq "past the fast ones, 700s is too soon"         "2" "$(ncycles)"
+FAKE_NOW=12500; power_cycle_camera 2900
+eq "…but after 30 min it tries again"             "3" "$(ncycles)"
+FAKE_NOW=15900; power_cycle_camera 6300
+eq "…then the gap doubles: 57 min is too soon"    "3" "$(ncycles)"
+FAKE_NOW=16100; power_cycle_camera 6500
+eq "…and 60 min is not"                           "4" "$(ncycles)"
+# 2026-12-22: wedged at 04:42 with the day's 6 spent -> dead until midnight. It must keep trying all day.
+n0=$(ncycles); for _ in $(seq 1 114); do FAKE_NOW=$((FAKE_NOW + 600)); power_cycle_camera 9999; done
+eq "wedged for 19 h → one try per hour, all of it" "19" "$(( $(ncycles) - n0 ))"
+eq "slowing down is announced once"               "1" "$(grep -c reboot_slowed "$SLOWED")"
+FAKE_DAY=20260926; n0=$(ncycles); FAKE_NOW=$((FAKE_NOW + 700)); power_cycle_camera 400
+eq "a new day goes back to the short gap"         "1" "$(( $(ncycles) - n0 ))"
+printf '20260926 6 -1\n' > "$REBOOT_STATE"; n0=$(ncycles); power_cycle_camera 400
+eq "a state file left by the old cap (-1) does not block" "1" "$(( $(ncycles) - n0 ))"
+FAKE_NOW=90000
 
+eval "$(declare -f real_log_event | sed '1s/real_//')"
 CAM_POWER_CMD="exit 3"; FAKE_NOW=100000; FAKE_DAY=20260927
 if power_cycle_camera 400; then r=ok; else r=fail; fi
 eq "a failing plug command is reported"           "fail" "$r"

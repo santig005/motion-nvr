@@ -252,7 +252,7 @@ lever on it. That gap is what made a camera fault into a twelve-hour outage.
 **Fix.** `5de12b7` — `segmenter_loop` tracks continuous `produced=0` time. After `WEDGE_AFTER_SECS`
 (360 s) with the camera **still answering ping**, it logs `camera WEDGED — REBOOT REQUIRED` and
 records a `recording wedged` event; if ping also fails it reports *unreachable* instead (power or
-network, not a wedge). Escalation is rate-limited by `REBOOT_EVERY_SECS` (600 s), and a single produced
+network, not a wedge). Escalation is rate-limited by `REBOOT_EVERY_SECS` (600 s; since 2026-12-24 the gap grows to 30-60 min after 6 in a day instead of stopping, which had cost ~19 h on 12-22), and a single produced
 segment resets the counter. `reboot_camera()` is a deliberately marked TODO — the hook where a smart
 plug or a replayed P2P command gets plugged in. Companion `5af9a78`: the app notifies when a camera
 that was down starts recording again, because the operator's job is now "reboot it when told", and that

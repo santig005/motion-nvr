@@ -103,8 +103,18 @@ mutate "stall: judge by the ring, not the process" record-preroll.sh run-tests.s
 mutate "power-cycle: persisted gap" record-preroll.sh run-tests.sh \
   's/  if \[ "\$\(\(now - rlast\)\)" -lt "\$REBOOT_EVERY_SECS" \]; then return 1; fi\n//s'
 
-mutate "power-cycle: daily cap" record-preroll.sh run-tests.sh \
-  's/  if \[ "\$rcount" -ge "\$REBOOT_MAX_PER_DAY" \]; then/  if false; then/s'
+mutate "power-cycle: they get spaced out" record-preroll.sh run-tests.sh \
+  's/  if \[ "\$1" -ge "\$REBOOT_FAST_PER_DAY" \]; then/  if false; then/s'
+
+# The cap itself: six tries and then nothing until midnight.
+mutate "power-cycle: never gives up for the day" record-preroll.sh run-tests.sh \
+  's/(  \[ "\$rday" = "\$day" \] \|\| rcount=0\n)/$1  [ "\$rcount" -ge "\$REBOOT_FAST_PER_DAY" ] && return 1\n/s'
+
+mutate "restart: pending events are kept" record-preroll.sh run-tests.sh \
+  's/\nrestore_windows\n/\n: > "\$MWIN"\n/s'
+
+mutate "restart: a clip being built is owed again" record-preroll.sh run-tests.sh \
+  's/echo "\$\{n%_\*\} \$\{n#\*_\}" >> "\$MWIN"; //s'
 
 # Power-cycling an unreachable camera hides power/network faults behind pointless relay clicks.
 mutate "power-cycle: only when wedged" record-preroll.sh run-tests.sh \

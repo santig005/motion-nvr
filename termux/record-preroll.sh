@@ -73,6 +73,7 @@ METRIC_CROP="${METRIC_CROP:-760:1296:818:0}"
 LOG="${LOG:-$HOME/logs/cam1.motion.log}"
 METRICS="${METRICS:-$OUT_DIR/metrics.csv}"
 MWIN="$RING_DIR/.motion_windows"                  # motion windows (epoch): "start end"
+BUILD_DIR="$RING_DIR/.building"                   # one empty file "start_end" per window whose clip is being built right now
 REC_STATE="$RING_DIR/.rec_state"                  # segmenter -> keeper: "MODE DROPS1H" (recording-quality signal for status.json)
 # Detector health, published separately from recording health. These are DIFFERENT failures and only
 # one of them was ever surfaced: the segmenter can hold a perfect 2K while the detector is locked out
@@ -136,11 +137,16 @@ WEDGE_AFTER_SECS="${WEDGE_AFTER_SECS:-240}"      # continuous produced=0 this lo
 REBOOT_EVERY_SECS="${REBOOT_EVERY_SECS:-600}"    # min gap between camera-reboot attempts (avoid reboot loops)
 WEDGE_RETRY_SECS="${WEDGE_RETRY_SECS:-60}"       # once classified wedged, retry at this slow cadence (the 5s dance changes nothing and costs battery)
 # Power-cycle lever for a wedged camera (e.g. a smart plug). Empty = alert only, as before. The command
-# must cut power, wait, and restore it; it runs under `timeout`. Guarded by a PERSISTED gap + daily cap:
+# must cut power, wait, and restore it; it runs under `timeout`. Guarded by a PERSISTED, growing gap:
 # `last_reboot` in segmenter_loop is process RAM, which the watchdog's restarts wipe -- the same trap as
 # 2026-08-26 -- and a guard that resets is how a flaky camera turns into a power-cycling loop.
 CAM_POWER_CMD="${CAM_POWER_CMD:-}"
-REBOOT_MAX_PER_DAY="${REBOOT_MAX_PER_DAY:-6}"
+# After this many in a day the gap grows (30 min, then 60), but it never stops trying. It used to stop:
+# on 2026-12-22 the 6th was spent by 04:20, the camera wedged again at 04:42 and stayed dead until the
+# counter reset at midnight, ~19 h; that first cycle brought it back in one minute. So had all the other
+# 44 on record since 11-22 (1-11 min each): the cap was not preventing anything, only the recovery.
+REBOOT_FAST_PER_DAY="${REBOOT_FAST_PER_DAY:-6}"
+REBOOT_SLOW_MAX_SECS="${REBOOT_SLOW_MAX_SECS:-3600}"          # the gap never grows past this
 REBOOT_STATE="$RING_DIR/.reboots"                 # "<YYYYMMDD> <count today> <last attempt epoch>"
 CAM_HOST="${CAM_HOST:-$(printf '%s' "$RTSP_MAIN" | sed -E 's#^[a-z]+://([^@]*@)?([^:/]+).*#\2#')}"  # camera IP/host for ping + control
 LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}" # "is the device at CAM_HOST really this camera?" (RTSP creds); see reboot_camera
@@ -178,7 +184,24 @@ ACC_SAVE_SECS="${ACC_SAVE_SECS:-60}"                            # how often the 
 DAILY_HEALTH_MAX_LINES="${DAILY_HEALTH_MAX_LINES:-800}"         # line cap on daily_health.jsonl (~365 lines/cam/year; keeps it from growing forever)
 
 mkdir -p "$OUT_DIR" "$RING_DIR" "$(dirname "$LOG")"
-: > "$MWIN" 2>/dev/null || true
+# Clips still owed when the previous process died. This used to be a plain `: > "$MWIN"`, so every
+# restart (a relocation, a blind detector, a deploy) threw away the events not yet turned into clips,
+# with their footage still in the ring. BUILD_DIR covers the ones that had already left the list and
+# were being built. Anything too old for the ring is dropped by the keeper, as always.
+mkdir -p "$BUILD_DIR" 2>/dev/null || true
+restore_windows(){
+  local f n
+  for f in "$BUILD_DIR"/*_*; do
+    [ -e "$f" ] || continue
+    n=$(basename "$f"); echo "${n%_*} ${n#*_}" >> "$MWIN"; rm -f "$f"
+  done
+  if [ -s "$MWIN" ]; then
+    grep -E '^[0-9]+ [0-9]+$' "$MWIN" | sort -u > "$MWIN.tmp"; mv -f "$MWIN.tmp" "$MWIN"
+  else
+    : > "$MWIN" 2>/dev/null || true
+  fi
+}
+restore_windows
 # Startup state. These three lines used to assert "2K, detector fine, not wedged" on EVERY process
 # start -- and the watchdog restarts this process every ~6 min during an incident, so the restart
 # itself manufactured a clean bill of health. On 2026-08-26 that painted ~65s of fake "recording in
@@ -766,8 +789,20 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
   return 0
 }
 
-# Cut and restore the camera's power via CAM_POWER_CMD, at most once per REBOOT_EVERY_SECS and
-# REBOOT_MAX_PER_DAY times a day -- both read from disk, so no restart can reset them. Returns 0 only
+# Seconds to leave between power-cycles once $1 have been made today: REBOOT_EVERY_SECS for the first
+# REBOOT_FAST_PER_DAY, then 3x, 6x... up to REBOOT_SLOW_MAX_SECS.
+reboot_gap(){
+  local g="$REBOOT_EVERY_SECS" i
+  if [ "$1" -ge "$REBOOT_FAST_PER_DAY" ]; then
+    g=$((g * 3)); i="$REBOOT_FAST_PER_DAY"
+    while [ "$i" -lt "$1" ] && [ "$g" -lt "$REBOOT_SLOW_MAX_SECS" ]; do g=$((g * 2)); i=$((i + 1)); done
+    [ "$g" -gt "$REBOOT_SLOW_MAX_SECS" ] && g="$REBOOT_SLOW_MAX_SECS"
+  fi
+  echo "$g"
+}
+
+# Cut and restore the camera's power via CAM_POWER_CMD, no more often than reboot_gap allows -- count
+# and time are read from disk, so no restart can reset them. Returns 0 only
 # when the command was actually run and succeeded. (The P2P reboot the vendor app uses was captured
 # 2026-07-28 but can't be replayed: per-session tokens + unknown cipher; see INCIDENTS.md.)
 power_cycle_camera(){ # $1 = seconds we've been failing continuously
@@ -776,19 +811,13 @@ power_cycle_camera(){ # $1 = seconds we've been failing continuously
   now=$(date +%s); day=$(date +%Y%m%d)
   read -r rday rcount rlast 2>/dev/null < "$REBOOT_STATE" || true
   case "$rcount" in ''|*[!0-9]*) rcount=0;; esac
-  case "${rlast#-}" in ''|*[!0-9]*) rlast=0;; esac          # -1 = "cap already announced"
+  case "$rlast" in ''|*[!0-9]*) rlast=0;; esac
   [ "$rday" = "$day" ] || rcount=0
-  if [ "$((now - rlast))" -lt "$REBOOT_EVERY_SECS" ]; then return 1; fi
-  if [ "$rcount" -ge "$REBOOT_MAX_PER_DAY" ]; then
-    # Say it once per stuck spell (rlast only moves on an attempt), then stay quiet.
-    [ "$rlast" = -1 ] || { log "🛑 camera power-cycle cap reached ($rcount today) — leaving it to a human"
-                           log_event recording reboot_capped "$rcount power-cycles today"; }
-    printf '%s %s %s\n' "$day" "$rcount" -1 > "$REBOOT_STATE" 2>/dev/null || true
-    return 1
-  fi
+  [ "$((now - rlast))" -ge "$(reboot_gap "$rcount")" ] || return 1
   rcount=$((rcount+1))
   printf '%s %s %s\n' "$day" "$rcount" "$now" > "$REBOOT_STATE" 2>/dev/null || true   # BEFORE running: a crash mid-cycle still counts
-  log "🔌 power-cycling camera ($rcount/$REBOOT_MAX_PER_DAY today, wedged ${1}s)"
+  log "🔌 power-cycling camera (#$rcount today, wedged ${1}s)"
+  [ "$rcount" = "$REBOOT_FAST_PER_DAY" ] && log_event recording reboot_slowed "$rcount power-cycles today, spacing them out"
   timeout 90 sh -c "$CAM_POWER_CMD" >>"$LOG" 2>&1; rc=$?
   if [ "$rc" = 0 ]; then log_event recording power_cycled "attempt $rcount today after ${1}s wedged"
   else log "!! power-cycle command failed (rc=$rc)"; log_event recording power_cycle_failed "rc=$rc"; fi
@@ -1444,6 +1473,13 @@ svc_state_sync(){
   [ "$(( now2 - ts ))" -le "$SYNC_STALE_SECS" ] && printf '1' || printf '0'
 }
 
+# build_clip for one motion window, leaving a mark while it runs so a restart can pick it up again.
+build_window(){ # $1 = event start  $2 = event end  $3 = segment still being written ("" = none)
+  { : > "$BUILD_DIR/$1_$2"; } 2>/dev/null || true
+  build_clip "$(($1 - PREROLL))" "$(($2 + POSTROLL))" "$3"
+  rm -f "$BUILD_DIR/$1_$2"
+}
+
 keeper_loop(){
   local now newest newest_start es el clip_start clip_end ss
   local rec_state="" last_hb=0 started rec_ok mt age rec_mode_seen="" cur_mode last_maint=0 det_seen="" cur_det wedge_seen="" cur_wedge
@@ -1659,12 +1695,12 @@ keeper_loop(){
             # camera before the motion "closes" — still yields a saved clip instead of being dropped
             # when the ring is pruned. Pass no "open" segment to skip (nothing is being written).
             log "🛟 finalizing orphan window ($es..$el): recording down, preserving footage"
-            build_clip "$clip_start" "$clip_end" "" &
+            build_window "$es" "$el" "" &
           else
             echo "$es $el" >> "$MWIN.keep"        # still recording; retry later
           fi
         elif [ "$((now - el))" -le "$((RING_KEEP_MIN*60))" ]; then
-          build_clip "$clip_start" "$clip_end" "$newest" &   # ready: trim (in background)
+          build_window "$es" "$el" "$newest" &   # ready: trim (in background)
         fi
         # (if too old -> segments already pruned -> dropped by not re-writing it)
       done < "$MWIN"
