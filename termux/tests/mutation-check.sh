@@ -220,6 +220,28 @@ mutate "reboot: another device's IP is no wedge" record-preroll.sh run-tests.sh 
 mutate "relocation: host match is anchored" watchdog.sh test-watchdog.sh \
   's/\(\[@\/\]\)\$\{old\/\/\.\/\\\\\.\}:/([@\/])\${old\/\/.\/\\\\.}/s'
 
+printf '\n\033[1mPhone Wi-Fi — nobody there to wake the screen (2026-12-23)\033[0m\n'
+
+# Reading "cannot tell" as offline would blink the screen and cycle a healthy radio all day.
+mutate "wifi: unknown is not down" watchdog.sh test-watchdog.sh \
+  's/    down\) ;;\n    \*\) return 0 ;;/    *) ;;/s'
+
+mutate "wifi: a single bad reading is ignored" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$\(\( now - WIFI_SINCE \)\)" -ge "\$WIFI_DOWN_KICK" \] \|\| return 0\n//s'
+
+mutate "wifi: attempts slow down" watchdog.sh test-watchdog.sh \
+  's/  if \[ "\$WIFI_TRIES" -ge "\$WIFI_FAST_TRIES" \][^\n]*\n//s'
+
+mutate "wifi: escalates to a radio off\/on" watchdog.sh test-watchdog.sh \
+  's/  how=heal; [^\n]*\n/  how=heal\n/s'
+
+# The healthy camera that lost its power because the PHONE had been offline.
+mutate "wedge: time out of reach does not count" record-preroll.sh run-tests.sh \
+  's/  \[ "\$\(\(\$1 - noping\)\)" -ge "\$WEDGE_AFTER_SECS" \]\n/  return 0\n/s'
+
+mutate "wifi: cameras are looked for on return" watchdog.sh test-watchdog.sh \
+  's/        RELOC_LAST=\(\)[^\n]*\n//s'
+
 echo
 if [ "$SURVIVED" -eq 0 ]; then
   printf '\033[1mAll mutants killed — every fix and every guard is covered by a test that fails without it.\033[0m\n'

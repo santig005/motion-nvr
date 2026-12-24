@@ -366,5 +366,45 @@ eq "a successful relocation ends the pass (no extra ladder restart)" "relocated|
 reset_world; set_det DOWN $((NOW - 120)); kick
 eq "not blind long enough → no relocation attempt" "" "$EVENTS"
 
+# =================================================================================================
+describe "the phone itself fell off Wi-Fi (2026-12-23, 18 h 45 min until somebody woke the screen)"
+# =================================================================================================
+# $1 = states seen on consecutive 120s cycles, as "state*count" words. Prints the nudges made, in order.
+wifi_run(){ ( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
+  T=1786900000; date(){ echo "$T"; }; log(){ :; }
+  WIFI_NUDGE_JAR="${JAR-$SANDBOX/cam1.env}"; PHONE_EVENTS="$SANDBOX/phone.events"; : > "$PHONE_EVENTS"; : > "$SANDBOX/nudges"
+  wifi_nudge(){ echo "$1${NET:+:$2}" >> "$SANDBOX/nudges"; echo done; }
+  RELOC_LAST[cam1]=$T
+  for w in $1; do
+    S="${w%\**}"; wifi_state(){ echo "${S/:/ }"; }
+    for _ in $(seq 1 "${w#*\*}"); do wifi_tick; T=$((T + 120)); done
+  done
+  printf '%s|%s|reloc=%s' "$(tr '\n' ' ' < "$SANDBOX/nudges")" \
+    "$(grep -o '"ev":"[a-z]*"' "$PHONE_EVENTS" | cut -d'"' -f4 | tr '\n' ' ')" "${RELOC_LAST[cam1]:-cleared}" ); }
+
+eq "connected all along → nothing happens"            "||reloc=1786900000" "$(wifi_run 'up*30')"
+eq "one bad reading → no attempt, no event"           "||reloc=1786900000" "$(wifi_run 'up*2 down*1 up*5')"
+eq "state unreadable → never treated as offline"      "||reloc=1786900000" "$(wifi_run 'unknown*30')"
+eq "down twice → lights the screen, reports it once"  "heal |down |reloc=1786900000" "$(wifi_run 'down*2')"
+eq "back online → reports it and looks for the cameras at once" \
+   "heal |down up |reloc=cleared" "$(wifi_run 'down*2 up*3')"
+eq "still down → from the 3rd attempt it alternates with a radio off/on" \
+   "heal heal cycle heal cycle |down |reloc=1786900000" "$(wifi_run 'down*6')"
+eq "all night offline (18 h) → never gives up, but slows to one attempt per 10 min" \
+   "111" "$(wifi_run 'down*540' | cut -d'|' -f1 | wc -w | tr -d ' ')"
+eq "a second outage starts over, with the gentle attempt" \
+   "heal heal cycle heal |down up down |reloc=cleared" "$(wifi_run 'down*4 up*1 down*2')"
+eq "helper not installed → feature off"               "||reloc=1786900000" "$(JAR=/nonexistent wifi_run 'down*30')"
+
+# Parsing, against real termux-wifi-connectioninfo output.
+wstate(){ ( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1; timeout(){ shift; "$@"; }
+  termux-wifi-connectioninfo(){ printf '%s' "$OUT"; return "${RC:-0}"; }; wifi_state ); }
+eq "asks for the network it was last on"              "heal:7 " "$(NET=1 wifi_run 'up:7*1 down*2' | cut -d'|' -f1)"
+eq "never saw a network → says so (-1)"               "heal:-1 " "$(NET=1 wifi_run 'down*2' | cut -d'|' -f1)"
+eq "associated → up, with the network id" "up 4"      "$(OUT='{ "rssi": -70, "network_id": 4, "supplicant_state": "COMPLETED" }' wstate)"
+eq "disassociated → down"   "down"    "$(OUT='{ "rssi": -127, "supplicant_state": "DISCONNECTED" }' wstate)"
+eq "termux-api hung → unknown" "unknown" "$(OUT='' RC=124 wstate)"
+eq "termux-api error text → unknown" "unknown" "$(OUT='{ "API_ERROR": "x" }' wstate)"
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

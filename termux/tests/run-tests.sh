@@ -504,6 +504,20 @@ eq "an open outage carries into the new day" "2000" "$ACC_sync_SINCE"
 eq "…with the new day's counters reset"      "0"    "$ACC_sync_DOWN"
 
 # =============================================================================================
+describe "wedge_due — time with the camera out of reach does not count (2026-12-24)"
+# =============================================================================================
+# $1=now $2=failing since $3=ping (0 ok / 1 no) on each earlier run, as "epoch:ping" words
+due(){ ( rm -f "$NOPING_STATE"; for w in $3; do P="${w#*:}"; cam_pings(){ return "$P"; }; note_reach "${w%:*}"; done
+  wedge_due "$1" "$2" && echo yes || echo no ); }
+eq "silent 240s, always reachable → wedge"                "yes" "$(due 2000 1760 '1800:0 1900:0 2000:0')"
+eq "silent for less than that → not yet"                  "no"  "$(due 2000 1770 '1800:0 2000:0')"
+eq "the phone was offline and just came back → no wedge"  "no"  "$(due 2000 1747 '1800:1 1988:1 2000:0')"
+eq "…still silent 240s after it became reachable → wedge" "yes" "$(due 2228 1747 '1800:1 1988:1 2000:0 2228:0')"
+eq "out of reach right now → reported (as unreachable)"   "yes" "$(due 2000 1747 '1800:1 2000:1')"
+eq "corrupt mark → ignored, a real wedge still fires"     "yes" "$(echo garbage > "$NOPING_STATE"; wedge_due 2000 1700 && echo yes || echo no)"
+rm -f "$NOPING_STATE"
+
+# =============================================================================================
 describe "seg_stalled — a live session that stops producing is dead (2026-09-25)"
 # The incident: after the camera came back, a 2K run wrote one segment and then held the socket open
 # for 17 min with nothing arriving. ffmpeg stayed alive, so the run loop never ended it, and the ring

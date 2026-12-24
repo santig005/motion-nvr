@@ -94,6 +94,7 @@ RING_DET_POLL="${RING_DET_POLL:-10}"              # how often to look for new se
 RING_DET_SCALE="${RING_DET_SCALE:-640:360}"       # downscale before analysis: 2.5x cheaper, same crop/threshold as the RTSP detector
 RING_DET_STATE="$RING_DIR/.ring_det"              # ring detector -> log/status: "1 <since>" while it is the one detecting
 WEDGE_STATE="$RING_DIR/.wedge_state"              # segmenter -> keeper: "1 <since_epoch>" while the camera is classified WEDGED
+NOPING_STATE="$RING_DIR/.noping_state"            # segmenter: epoch when the camera last failed to answer ping (see wedge_due)
 NET_STATE="$RING_DIR/.net_state"                  # keeper: "1 <since_epoch>" while classify_net calls the link DEGRADED (see classify_net)
 NET_DEGRADED_LOSS_PCT="${NET_DEGRADED_LOSS_PCT:-15}"  # a wifi.jsonl sample counts BAD at/above this link_loss_pct
 NET_DEGRADED_P90_MS="${NET_DEGRADED_P90_MS:-150}"     # ...or at/above this link_p90_ms. 100% loss omits p90 entirely (link_json) and always counts BAD
@@ -700,6 +701,23 @@ fail_anchor(){ # $1 = now ; prints the epoch the produced=0 spell should count f
   if [ "$m" -gt 0 ] && [ "$m" -le "$now" ] && [ "$((now - m))" -lt "$WEDGE_AFTER_SECS" ]; then echo "$m"; else echo "$now"; fi
 }
 
+# Time spent out of reach is not evidence of a wedge. On 2026-12-24 the PHONE lost its Wi-Fi for 4 min;
+# 12 s after it came back the clock read "253 s without a segment", the camera answered ping, and a
+# perfectly healthy camera had its power cut (one of the day's 6, plus a minute of extra downtime). So
+# the camera must have been REACHABLE and silent for WEDGE_AFTER_SECS, not merely silent. The mark
+# lives on disk because the watchdog restarts this session on exactly those occasions.
+note_reach(){ # $1 = now ; called after every run that produced nothing
+  cam_pings 5 || printf '%s\n' "$1" > "$NOPING_STATE" 2>/dev/null || true
+}
+wedge_due(){ # $1 = now  $2 = failing since ; 0 = time to call reboot_camera
+  local noping=0
+  [ "$(($1 - $2))" -ge "$WEDGE_AFTER_SECS" ] || return 1
+  read -r noping 2>/dev/null < "$NOPING_STATE" || true
+  case "$noping" in ''|*[!0-9]*) noping=0;; esac
+  [ "$noping" = "$1" ] && return 0                         # unreachable right now: reboot_camera reports it as such
+  [ "$(($1 - noping))" -ge "$WEDGE_AFTER_SECS" ]
+}
+
 # Who answers at CAM_HOST? camera-locate.py's verdict (ok|denied|closed|silent|unreachable); empty when
 # the helper is missing or fails, which keeps the old behaviour (ping alone decides).
 cam_identity(){
@@ -881,7 +899,8 @@ segmenter_loop(){
     else
       [ "$firstfail" = 0 ] && firstfail=$(fail_anchor "$now")
       printf 'DOWN %s %s\n' "$firstfail" "$firstfail" > "$SEG_STATE" 2>/dev/null || true
-      if [ "$((now - firstfail))" -ge "$WEDGE_AFTER_SECS" ] && [ "$((now - last_reboot))" -ge "$REBOOT_EVERY_SECS" ]; then
+      note_reach "$now"
+      if wedge_due "$now" "$firstfail" && [ "$((now - last_reboot))" -ge "$REBOOT_EVERY_SECS" ]; then
         reboot_camera "$((now - firstfail))"; last_reboot="$now"
       fi
     fi

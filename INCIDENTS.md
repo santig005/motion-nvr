@@ -441,6 +441,12 @@ it reconnected in the instant the screen was switched on. Android stops scanning
 and only behaves this way on battery, which is why it had never happened before. Termux cannot repair
 it: `setWifiEnabled()` has been blocked for non-system apps since Android 10.
 
+> **Corrected 2026-12-24.** That last claim was never tested, and it is wrong on this phone: the block
+> applies to apps targeting Android 10+, Termux:API targets 28, and `setWifiEnabled(true)` was accepted.
+> Lighting the screen from Termux also works. The same failure came back on 2026-12-23 (13:35 → 08:20,
+> 18 h 45 min, most of it while charging, so it is not battery-only) and ended when a person woke the
+> screen. `wifi_tick` in `watchdog.sh` now does both by itself (`WifiNudge.java`).
+
 **A new diagnostic trap.** After the channel change the camera moved from `192.168.101.2` to
 `192.168.101.3` by DHCP, and another device (a randomised, locally-administered MAC) took `.2`. The
 symptom was deceptive: `.2` answered ping but refused every port, which reads as an AJCloud wedge and
