@@ -101,7 +101,7 @@ mutate "stall: judge by the ring, not the process" record-preroll.sh run-tests.s
 
 # The gap read from RAM instead of disk = a restart re-arms it = power-cycle loop.
 mutate "power-cycle: persisted gap" record-preroll.sh run-tests.sh \
-  's/  if \[ "\$\(\(now - rlast\)\)" -lt "\$REBOOT_EVERY_SECS" \]; then return 1; fi\n//s'
+  's/  \[ "\$\(\(now - rlast\)\)" -ge "\$\(reboot_gap "\$rcount"\)" \] \|\| return 1\n//s'
 
 mutate "power-cycle: they get spaced out" record-preroll.sh run-tests.sh \
   's/  if \[ "\$1" -ge "\$REBOOT_FAST_PER_DAY" \]; then/  if false; then/s'
