@@ -257,7 +257,7 @@ lever on it. That gap is what made a camera fault into a twelve-hour outage.
 **Fix.** `5de12b7` — `segmenter_loop` tracks continuous `produced=0` time. After `WEDGE_AFTER_SECS`
 (360 s) with the camera **still answering ping**, it logs `camera WEDGED — REBOOT REQUIRED` and
 records a `recording wedged` event; if ping also fails it reports *unreachable* instead (power or
-network, not a wedge). Escalation is rate-limited by `REBOOT_EVERY_SECS` (600 s), and a single produced
+network, not a wedge). Escalation is rate-limited by `REBOOT_EVERY_SECS` (600 s; since 2026-12-24 the gap grows to 30-60 min after 6 in a day instead of stopping, which had cost ~19 h on 12-22), and a single produced
 segment resets the counter. `reboot_camera()` is a deliberately marked TODO — the hook where a smart
 plug or a replayed P2P command gets plugged in. Companion `5af9a78`: the app notifies when a camera
 that was down starts recording again, because the operator's job is now "reboot it when told", and that
@@ -445,6 +445,12 @@ the router channel was changed at 19:50, the camera re-associated by itself and 
 it reconnected in the instant the screen was switched on. Android stops scanning with the screen off,
 and only behaves this way on battery, which is why it had never happened before. Termux cannot repair
 it: `setWifiEnabled()` has been blocked for non-system apps since Android 10.
+
+> **Corrected 2026-12-24.** That last claim was never tested, and it is wrong on this phone: the block
+> applies to apps targeting Android 10+, Termux:API targets 28, and `setWifiEnabled(true)` was accepted.
+> Lighting the screen from Termux also works. The same failure came back on 2026-12-23 (13:35 → 08:20,
+> 18 h 45 min, most of it while charging, so it is not battery-only) and ended when a person woke the
+> screen. `wifi_tick` in `watchdog.sh` now does both by itself (`WifiNudge.java`).
 
 **A new diagnostic trap.** After the channel change the camera moved from `192.168.1.2` to
 `192.168.1.3` by DHCP, and another device (a randomised, locally-administered MAC) took `.2`. The

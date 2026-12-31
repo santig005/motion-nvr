@@ -14,10 +14,12 @@ sub-stream — so every clip includes **pre-roll** (the seconds before the trigg
 | `record-preroll.sh` | Main NVR: 2K segmenter (ring buffer) + 360p motion detector + keeper that trims exact clips into `OUT_DIR/YYYY/MM/DD/mt_*.mp4`, writes `metrics.csv` and health `status.json`. |
 | `cloud-sync.sh` | Uploads the camera tree to Google Drive with rclone and enforces local/cloud retention. |
 | `watchdog.sh` | Self-healing loop: keeps the wake-lock, sshd, and the `cam1`/`cloud` tmux sessions alive. |
+| `wifi-nudge.jar` | Puts the phone back on Wi-Fi when Android stops looking for networks (lights the screen; then switches the radio off/on). Used by the watchdog; without the file the feature is off. Source `WifiNudge.java`, rebuilt with `build-wifi-nudge.sh`. |
 | `boot-start-cam.sh` | Robust startup after a reboot (Termux:Boot runs it); launches the watchdog. |
 | `camera-locate.py` | Finds a camera whose IP changed: sweeps the /24 for RTSP and keeps the one host that accepts this camera's credentials. Used by the watchdog. |
 | `camera-power.py` | Optional: power-cycles a wedged camera through a Tuya smart plug, over the LAN. Set as `CAM_POWER_CMD`. |
 | `phone-power.py` | Optional: charges the NVR phone through a CozyLife smart plug (on at 35 %, off at 85 %). Run by the watchdog when `~/.phone-plug.json` exists. |
+| `router-snapshot.py` | Optional: records who is on the network when the camera wedges or the link degrades. Works with one router model only (C-Data ONU); needs `~/.router.json` and `pip install requests`. |
 | `clip-metrics.sh` | Offline tool: recompute per-clip motion metrics to compare detector settings. |
 | `detect-log.sh` | Offline tool: log motion events only (no recording), to compare two detectors/streams. |
 | `latency-report.sh` | Diagnostic: reports real end-to-end latency (motion → clip built → uploaded to Drive) for recent clips, from data already on disk/in logs. |
@@ -33,7 +35,7 @@ sub-stream — so every clip includes **pre-roll** (the seconds before the trigg
 ```bash
 # on the phone (Termux)
 cp cam.env.example ~/cam1.env         # then edit ~/cam1.env with your real RTSP URL (never commit it)
-cp record-preroll.sh cloud-sync.sh watchdog.sh boot-start-cam.sh camera-locate.py ~/ && chmod +x ~/*.sh
+cp record-preroll.sh cloud-sync.sh watchdog.sh boot-start-cam.sh camera-locate.py wifi-nudge.jar ~/ && chmod +x ~/*.sh
 rclone config                         # create a Google Drive remote named "gdrive" (or set RCLONE_REMOTE in ~/cloud.env)
 termux-setup-storage                  # so clips land in shared storage (Gallery/VLC visible)
 ```

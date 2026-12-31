@@ -295,7 +295,7 @@ WIFI_MAX_LINES=5; : > "$WIFI_LOG"
 for i in $(seq 1 300); do echo "{\"ts\":$i}" >> "$WIFI_LOG"; done
 sample_wifi                              # 301 lines > cap+200 -> trim to newest 5
 eq "wifi.jsonl trimmed to the cap"      "5"     "$(wc -l < "$WIFI_LOG")"
-WIFI_MAX_LINES=2000
+WIFI_MAX_LINES=43200
 
 # =============================================================================================
 describe "parse_ping / link probe — the RSSI Android freezes while the screen is off"
@@ -361,6 +361,59 @@ eq "status.json carries the link"       "5 4 60" \
 LAST_LINK_TS=$(( $(date +%s) - WIFI_SAMPLE_SECS * 3 - 10 ))
 write_status 1
 eq "a stale link sample is not published" "" "$(jf link_loss_pct "$(cat "$HEALTH_FILE")")"
+
+# =============================================================================================
+describe "classify_net — a trend alert, before anything actually drops (2026-11-24)"
+# =============================================================================================
+# Every November congestion episode was found by reading wifi.jsonl BY HAND, after the fact. This
+# turns "several bad samples in a row" into a signal of its own, debounced so one noisy ping (seen
+# even on healthy days) can't flap it, and persisted (NET_STATE) so a watchdog restart mid-episode
+# doesn't lose the count — the exact 2026-08-26 lesson applied to a new classifier.
+wline(){ printf '{"ts":%s,"cam":"out","link_loss_pct":%s%s}\n' "$1" "$2" "${3:+,\"link_p90_ms\":$3}"; }
+: > "$WIFI_LOG"; : > "$NET_STATE"
+NET_DEGRADED_SAMPLES=3; NET_RECOVERED_SAMPLES=2
+NET_DEGRADED_LOSS_PCT=15; NET_DEGRADED_P90_MS=150
+
+flag(){ cut -d' ' -f1 "$NET_STATE" 2>/dev/null; }
+
+wline 1 0 10   >> "$WIFI_LOG"; LAST_LINK_LOSS=0;  classify_net
+wline 2 20 180 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+eq "one bad sample does not flag it"        "" "$(flag)"
+wline 3 25 200 >> "$WIFI_LOG"; LAST_LINK_LOSS=25; classify_net
+eq "two in a row still does not (need 3)"   "" "$(flag)"
+wline 4 30 220 >> "$WIFI_LOG"; LAST_LINK_LOSS=30; classify_net
+eq "three BAD samples in a row -> flagged"  "1" "$(flag)"
+
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+wline 2 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+wline 3 100 ''  >> "$WIFI_LOG"; LAST_LINK_LOSS=100; classify_net
+eq "100% loss (p90 omitted) counts as bad"  "1" "$(flag)"
+
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 20 300 >> "$WIFI_LOG"
+wline 2 20 300 >> "$WIFI_LOG"
+wline 3 20 300 >> "$WIFI_LOG"
+LAST_LINK_LOSS=20; classify_net
+since_before="$(cut -d' ' -f2 "$NET_STATE")"
+eq "already-flagged does not refire"        "1" "$(flag)"
+write_status 1
+eq "status.json carries the flag"           "true" "$(js net_degraded "$(cat "$HEALTH_FILE")")"
+eq "…with a since timestamp"                "$since_before" "$(jf net_degraded_since "$(cat "$HEALTH_FILE")")"
+wline 4 0 5 >> "$WIFI_LOG"; LAST_LINK_LOSS=0; classify_net
+eq "one clean sample does not clear it yet" "1" "$(flag)"
+wline 5 0 5 >> "$WIFI_LOG"; LAST_LINK_LOSS=0; classify_net
+eq "two clean samples clear it"             "0 0" "$(cat "$NET_STATE")"
+write_status 1
+eq "status.json drops the flag once clear"  "" "$(js net_degraded "$(cat "$HEALTH_FILE")")"
+
+# A restart mid-episode must not erase the count: classify_net reads wifi.jsonl itself, not an
+# in-RAM tally, so two fresh bad samples on top of one already on disk still complete the window.
+: > "$WIFI_LOG"; : > "$NET_STATE"
+wline 1 20 300 >> "$WIFI_LOG"   # as if written just before a restart
+wline 2 20 300 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+wline 3 20 300 >> "$WIFI_LOG"; LAST_LINK_LOSS=20; classify_net
+eq "the pre-restart sample still counts"    "1" "$(flag)"
 
 # =============================================================================================
 describe "per-service health accounting — the 2026-08-26 lesson"
@@ -451,6 +504,36 @@ eq "an open outage carries into the new day" "2000" "$ACC_sync_SINCE"
 eq "…with the new day's counters reset"      "0"    "$ACC_sync_DOWN"
 
 # =============================================================================================
+describe "events not yet turned into clips survive a restart (2026-12-24)"
+# =============================================================================================
+# $1 = pending list before, $2 = marks of clips being built. Re-sources the script, as a restart does.
+restart(){ ( R="$SANDBOX/ring-restart"; rm -rf "$R"; mkdir -p "$R/.building"
+  printf "$1" > "$R/.motion_windows"; for m in $2; do : > "$R/.building/$m"; done
+  RING_DIR="$R"; RECORD_PREROLL_LIB=1 . "$SUT" >/dev/null 2>&1
+  printf '%s|%s' "$(tr '\n' ';' < "$R/.motion_windows")" "$(ls "$R/.building" | wc -l | tr -d ' ')" ); }
+eq "pending events are kept"                           "100 105;200 210;|0" "$(restart '100 105\n200 210\n' '')"
+eq "a clip cut off halfway is owed again"              "100 105;|0"         "$(restart '' '100_105')"
+eq "the same event on both sides is built once"        "100 105;200 210;|0" "$(restart '200 210\n100 105\n' '100_105')"
+eq "nothing pending → empty list"                      "|0"                 "$(restart '' '')"
+eq "a half-written line is dropped"                    "100 105;|0"         "$(restart '100 105\n1798' '')"
+res=$( mkdir -p "$BUILD_DIR"; build_clip(){ echo "$1 $2 $3|$(ls "$BUILD_DIR")"; }; PREROLL=4; POSTROLL=12; build_window 100 105 seg; ls "$BUILD_DIR" | wc -l | tr -d ' ' )
+eq "the mark exists while building and goes away after" "96 117 seg|100_105 0" "$(echo $res)"
+
+# =============================================================================================
+describe "wedge_due — time with the camera out of reach does not count (2026-12-24)"
+# =============================================================================================
+# $1=now $2=failing since $3=ping (0 ok / 1 no) on each earlier run, as "epoch:ping" words
+due(){ ( rm -f "$NOPING_STATE"; for w in $3; do P="${w#*:}"; cam_pings(){ return "$P"; }; note_reach "${w%:*}"; done
+  wedge_due "$1" "$2" && echo yes || echo no ); }
+eq "silent 240s, always reachable → wedge"                "yes" "$(due 2000 1760 '1800:0 1900:0 2000:0')"
+eq "silent for less than that → not yet"                  "no"  "$(due 2000 1770 '1800:0 2000:0')"
+eq "the phone was offline and just came back → no wedge"  "no"  "$(due 2000 1747 '1800:1 1988:1 2000:0')"
+eq "…still silent 240s after it became reachable → wedge" "yes" "$(due 2228 1747 '1800:1 1988:1 2000:0 2228:0')"
+eq "out of reach right now → reported (as unreachable)"   "yes" "$(due 2000 1747 '1800:1 2000:1')"
+eq "corrupt mark → ignored, a real wedge still fires"     "yes" "$(echo garbage > "$NOPING_STATE"; wedge_due 2000 1700 && echo yes || echo no)"
+rm -f "$NOPING_STATE"
+
+# =============================================================================================
 describe "seg_stalled — a live session that stops producing is dead (2026-09-25)"
 # The incident: after the camera came back, a 2K run wrote one segment and then held the socket open
 # for 17 min with nothing arriving. ffmpeg stayed alive, so the run loop never ended it, and the ring
@@ -482,8 +565,10 @@ RING_DIR="$SAVED_RING"
 # =============================================================================================
 describe "power_cycle_camera — the smart-plug lever, with guards that survive restarts"
 mkdir -p "$(dirname "$LOG")"
-REBOOT_STATE="$SANDBOX/.reboots"; REBOOT_EVERY_SECS=600; REBOOT_MAX_PER_DAY=2
+REBOOT_STATE="$SANDBOX/.reboots"; REBOOT_EVERY_SECS=600; REBOOT_FAST_PER_DAY=2; REBOOT_SLOW_MAX_SECS=3600
 CYCLES="$SANDBOX/cycles"; : > "$CYCLES"
+SLOWED="$SANDBOX/slowed"; : > "$SLOWED"; eval "real_$(declare -f log_event)"
+log_event(){ echo "$2" >> "$SLOWED"; }
 FAKE_NOW=10000; FAKE_DAY=20260925
 date(){ case "${1:-}" in +%s) echo "$FAKE_NOW";; +%Y%m%d) echo "$FAKE_DAY";; *) command date "$@";; esac; }
 ncycles(){ grep -c . "$CYCLES"; }
@@ -502,12 +587,24 @@ eq "not again inside REBOOT_EVERY_SECS"           "1" "$(ncycles)"
 FAKE_NOW=10700; power_cycle_camera 1100
 eq "after the gap it may cycle again"             "2" "$(ncycles)"
 FAKE_NOW=11400; power_cycle_camera 1800
-eq "the daily cap stops a power-cycling loop"     "2" "$(ncycles)"
-FAKE_NOW=12100; power_cycle_camera 2500
-eq "…and stays stopped for the day"               "2" "$(ncycles)"
-FAKE_DAY=20260926; FAKE_NOW=90000; power_cycle_camera 400
-eq "a new day restores the budget"                "3" "$(ncycles)"
+eq "past the fast ones, 700s is too soon"         "2" "$(ncycles)"
+FAKE_NOW=12500; power_cycle_camera 2900
+eq "…but after 30 min it tries again"             "3" "$(ncycles)"
+FAKE_NOW=15900; power_cycle_camera 6300
+eq "…then the gap doubles: 57 min is too soon"    "3" "$(ncycles)"
+FAKE_NOW=16100; power_cycle_camera 6500
+eq "…and 60 min is not"                           "4" "$(ncycles)"
+# 2026-12-22: wedged at 04:42 with the day's 6 spent -> dead until midnight. It must keep trying all day.
+n0=$(ncycles); for _ in $(seq 1 114); do FAKE_NOW=$((FAKE_NOW + 600)); power_cycle_camera 9999; done
+eq "wedged for 19 h → one try per hour, all of it" "19" "$(( $(ncycles) - n0 ))"
+eq "slowing down is announced once"               "1" "$(grep -c reboot_slowed "$SLOWED")"
+FAKE_DAY=20260926; n0=$(ncycles); FAKE_NOW=$((FAKE_NOW + 700)); power_cycle_camera 400
+eq "a new day goes back to the short gap"         "1" "$(( $(ncycles) - n0 ))"
+printf '20260926 6 -1\n' > "$REBOOT_STATE"; n0=$(ncycles); power_cycle_camera 400
+eq "a state file left by the old cap (-1) does not block" "1" "$(( $(ncycles) - n0 ))"
+FAKE_NOW=90000
 
+eval "$(declare -f real_log_event | sed '1s/real_//')"
 CAM_POWER_CMD="exit 3"; FAKE_NOW=100000; FAKE_DAY=20260927
 if power_cycle_camera 400; then r=ok; else r=fail; fi
 eq "a failing plug command is reported"           "fail" "$r"

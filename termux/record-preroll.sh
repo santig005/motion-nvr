@@ -73,6 +73,7 @@ METRIC_CROP="${METRIC_CROP:-760:1296:818:0}"
 LOG="${LOG:-$HOME/logs/cam1.motion.log}"
 METRICS="${METRICS:-$OUT_DIR/metrics.csv}"
 MWIN="$RING_DIR/.motion_windows"                  # motion windows (epoch): "start end"
+BUILD_DIR="$RING_DIR/.building"                   # one empty file "start_end" per window whose clip is being built right now
 REC_STATE="$RING_DIR/.rec_state"                  # segmenter -> keeper: "MODE DROPS1H" (recording-quality signal for status.json)
 # Detector health, published separately from recording health. These are DIFFERENT failures and only
 # one of them was ever surfaced: the segmenter can hold a perfect 2K while the detector is locked out
@@ -94,6 +95,12 @@ RING_DET_POLL="${RING_DET_POLL:-10}"              # how often to look for new se
 RING_DET_SCALE="${RING_DET_SCALE:-640:360}"       # downscale before analysis: 2.5x cheaper, same crop/threshold as the RTSP detector
 RING_DET_STATE="$RING_DIR/.ring_det"              # ring detector -> log/status: "1 <since>" while it is the one detecting
 WEDGE_STATE="$RING_DIR/.wedge_state"              # segmenter -> keeper: "1 <since_epoch>" while the camera is classified WEDGED
+NOPING_STATE="$RING_DIR/.noping_state"            # segmenter: epoch when the camera last failed to answer ping (see wedge_due)
+NET_STATE="$RING_DIR/.net_state"                  # keeper: "1 <since_epoch>" while classify_net calls the link DEGRADED (see classify_net)
+NET_DEGRADED_LOSS_PCT="${NET_DEGRADED_LOSS_PCT:-15}"  # a wifi.jsonl sample counts BAD at/above this link_loss_pct
+NET_DEGRADED_P90_MS="${NET_DEGRADED_P90_MS:-150}"     # ...or at/above this link_p90_ms. 100% loss omits p90 entirely (link_json) and always counts BAD
+NET_DEGRADED_SAMPLES="${NET_DEGRADED_SAMPLES:-3}"     # this many consecutive BAD samples (~WIFI_SAMPLE_SECS apart) -> DEGRADED
+NET_RECOVERED_SAMPLES="${NET_RECOVERED_SAMPLES:-2}"   # this many consecutive clean samples -> clears it
 # Segmenter capture health, PERSISTED so it survives a watchdog restart: "<UP|DOWN|INIT> <since> <firstfail>".
 # Two jobs in one file. (a) It gives the keeper a real up/down signal for the segmenter lane, distinct
 # from `recording` (which measures the ring's OUTPUT; this measures whether the capture session itself
@@ -130,18 +137,34 @@ WEDGE_AFTER_SECS="${WEDGE_AFTER_SECS:-240}"      # continuous produced=0 this lo
 REBOOT_EVERY_SECS="${REBOOT_EVERY_SECS:-600}"    # min gap between camera-reboot attempts (avoid reboot loops)
 WEDGE_RETRY_SECS="${WEDGE_RETRY_SECS:-60}"       # once classified wedged, retry at this slow cadence (the 5s dance changes nothing and costs battery)
 # Power-cycle lever for a wedged camera (e.g. a smart plug). Empty = alert only, as before. The command
-# must cut power, wait, and restore it; it runs under `timeout`. Guarded by a PERSISTED gap + daily cap:
+# must cut power, wait, and restore it; it runs under `timeout`. Guarded by a PERSISTED, growing gap:
 # `last_reboot` in segmenter_loop is process RAM, which the watchdog's restarts wipe -- the same trap as
 # 2026-08-26 -- and a guard that resets is how a flaky camera turns into a power-cycling loop.
 CAM_POWER_CMD="${CAM_POWER_CMD:-}"
-REBOOT_MAX_PER_DAY="${REBOOT_MAX_PER_DAY:-6}"
+# After this many in a day the gap grows (30 min, then 60), but it never stops trying. It used to stop:
+# on 2026-12-22 the 6th was spent by 04:20, the camera wedged again at 04:42 and stayed dead until the
+# counter reset at midnight, ~19 h; that first cycle brought it back in one minute. So had all the other
+# 44 on record since 11-22 (1-11 min each): the cap was not preventing anything, only the recovery.
+REBOOT_FAST_PER_DAY="${REBOOT_FAST_PER_DAY:-6}"
+REBOOT_SLOW_MAX_SECS="${REBOOT_SLOW_MAX_SECS:-3600}"          # the gap never grows past this
 REBOOT_STATE="$RING_DIR/.reboots"                 # "<YYYYMMDD> <count today> <last attempt epoch>"
 CAM_HOST="${CAM_HOST:-$(printf '%s' "$RTSP_MAIN" | sed -E 's#^[a-z]+://([^@]*@)?([^:/]+).*#\2#')}"  # camera IP/host for ping + control
 LOCATE_PY="${LOCATE_PY:-$HOME/camera-locate.py}" # "is the device at CAM_HOST really this camera?" (RTSP creds); see reboot_camera
+# Who's on the LAN at the moment a wedge is classified (2026-11-23): a congestion investigation found
+# the culprit for one outage only because someone was awake to check the router; a second, earlier
+# outage the same morning went unexplained. ROUTER_SNAPSHOT_PY empty = feature off (no router creds
+# configured). Fire-and-forget: backgrounded + time-limited so a slow/unreachable router (plausibly
+# the very thing causing the wedge) can never stall recovery.
+ROUTER_SNAPSHOT_PY="${ROUTER_SNAPSHOT_PY:-$HOME/router-snapshot.py}"
+ROUTER_SNAPSHOT_LOG="${ROUTER_SNAPSHOT_LOG:-$OUT_DIR/wedge_snapshots.jsonl}"
+snapshot_lan(){ # $1=reason (e.g. "wedged", "network_degraded")
+  [ -n "$ROUTER_SNAPSHOT_PY" ] && [ -r "$ROUTER_SNAPSHOT_PY" ] || return 0
+  ( timeout 15 python3 "$ROUTER_SNAPSHOT_PY" "$1" "$ROUTER_SNAPSHOT_LOG" >>"$LOG" 2>&1 & )
+}
 HEARTBEAT_SECS="${HEARTBEAT_SECS:-1200}"         # periodic status.json refresh (heartbeat + battery), ~20min
 WIFI_LOG="${WIFI_LOG:-$OUT_DIR/wifi.jsonl}"                     # dense Wi-Fi time series, per camera (depth 2); rides cloud-sync's *.jsonl lane; keeper is its ONLY writer
 WIFI_SAMPLE_SECS="${WIFI_SAMPLE_SECS:-120}"                      # how often to sample the Wi-Fi radio. Fine enough to correlate an RTSP wedge with RF (20min was useless for that); cheap on a charging phone
-WIFI_MAX_LINES="${WIFI_MAX_LINES:-2000}"                         # line cap on wifi.jsonl (~2.8 days at 120s); bounds the re-upload cost over the very weak link it exists to diagnose
+WIFI_MAX_LINES="${WIFI_MAX_LINES:-43200}"                        # line cap on wifi.jsonl (~60 days at 120s, more in practice -- gaps during outages stretch a line's real coverage past the nominal interval, same reason the old 2000-line cap actually held ~5-6 days, not the 2.8 its comment claimed). 2026-11-23: a wedge-pattern investigation needed Wi-Fi context from weeks back and the old cap had already thrown it away
 LINK_PINGS="${LINK_PINGS:-20}"                                   # pings to the camera per Wi-Fi sample (0.2s apart -> ~4s); 20 gives 5% loss resolution. 0 disables the link probe
 BATTERY_HIST="${BATTERY_HIST:-$HOME/.battery_hist_$CAM_LABEL}"   # local-only (NOT uploaded): recent (epoch,pct) while discharging
 BATTERY_LOG="${BATTERY_LOG:-$OUT_DIR/battery.jsonl}"             # UPLOADED battery series, one line per heartbeat (depth 2, rides cloud-sync's *.jsonl lane); the app backfills its graph from it
@@ -161,7 +184,24 @@ ACC_SAVE_SECS="${ACC_SAVE_SECS:-60}"                            # how often the 
 DAILY_HEALTH_MAX_LINES="${DAILY_HEALTH_MAX_LINES:-800}"         # line cap on daily_health.jsonl (~365 lines/cam/year; keeps it from growing forever)
 
 mkdir -p "$OUT_DIR" "$RING_DIR" "$(dirname "$LOG")"
-: > "$MWIN" 2>/dev/null || true
+# Clips still owed when the previous process died. This used to be a plain `: > "$MWIN"`, so every
+# restart (a relocation, a blind detector, a deploy) threw away the events not yet turned into clips,
+# with their footage still in the ring. BUILD_DIR covers the ones that had already left the list and
+# were being built. Anything too old for the ring is dropped by the keeper, as always.
+mkdir -p "$BUILD_DIR" 2>/dev/null || true
+restore_windows(){
+  local f n
+  for f in "$BUILD_DIR"/*_*; do
+    [ -e "$f" ] || continue
+    n=$(basename "$f"); echo "${n%_*} ${n#*_}" >> "$MWIN"; rm -f "$f"
+  done
+  if [ -s "$MWIN" ]; then
+    grep -E '^[0-9]+ [0-9]+$' "$MWIN" | sort -u > "$MWIN.tmp"; mv -f "$MWIN.tmp" "$MWIN"
+  else
+    : > "$MWIN" 2>/dev/null || true
+  fi
+}
+restore_windows
 # Startup state. These three lines used to assert "2K, detector fine, not wedged" on EVERY process
 # start -- and the watchdog restarts this process every ~6 min during an incident, so the restart
 # itself manufactured a clean bill of health. On 2026-08-26 that painted ~65s of fake "recording in
@@ -369,6 +409,59 @@ sample_wifi(){
   if [ "${n:-0}" -gt $((WIFI_MAX_LINES + 200)) ]; then
     tail -n "$WIFI_MAX_LINES" "$WIFI_LOG" > "$WIFI_LOG.tmp" 2>/dev/null && mv -f "$WIFI_LOG.tmp" "$WIFI_LOG" 2>/dev/null
   fi
+  [ -n "$LAST_LINK_LOSS" ] && classify_net
+}
+
+# Is the link trending bad BEFORE anything actually drops? Every 2026-11 congestion episode this
+# month was found the same way: reading wifi.jsonl by hand, after the fact, because nothing surfaced
+# the trend while it was happening — only an actual outage (recording down, or a wedge) ever alerted
+# anyone. This looks at the last few samples sample_wifi already wrote and classifies DEGRADED when
+# several in a row are bad, well before 75s-no-segment or the 240s wedge timer would even start.
+#
+# Level-triggered off wifi.jsonl itself (already persisted), not an in-RAM counter: the same lesson as
+# WEDGE_STATE (2026-08-26) — a watchdog restart must not reset how many bad samples have been seen.
+# Separate enter/clear sample counts (3 bad to flag it, 2 clean to clear) so it doesn't chatter right
+# at the threshold. 100% loss omits link_p90_ms entirely (link_json) and always counts as bad.
+classify_net(){
+  local now tail_n lines total idx from_end loss p90 bad state since lasted
+  local bad_in_degraded_window=0 clean_in_recover_window=0
+  now=$(date +%s)
+  tail_n=$NET_DEGRADED_SAMPLES; [ "$NET_RECOVERED_SAMPLES" -gt "$tail_n" ] && tail_n=$NET_RECOVERED_SAMPLES
+  lines=$(grep '"link_loss_pct"' "$WIFI_LOG" 2>/dev/null | tail -n "$tail_n")
+  [ -n "$lines" ] || return 0
+  total=$(printf '%s\n' "$lines" | wc -l)
+  idx=0
+  while IFS= read -r line; do
+    idx=$((idx + 1))
+    loss=$(printf '%s' "$line" | grep -o '"link_loss_pct":[0-9]*' | grep -o '[0-9]*$')
+    p90=$(printf '%s' "$line" | grep -o '"link_p90_ms":[0-9]*' | grep -o '[0-9]*$')
+    if [ "${loss:-0}" -ge "$NET_DEGRADED_LOSS_PCT" ] || [ -z "$p90" ] || [ "${p90:-0}" -ge "$NET_DEGRADED_P90_MS" ]; then
+      bad=1
+    else
+      bad=0
+    fi
+    from_end=$((total - idx + 1))
+    [ "$from_end" -le "$NET_DEGRADED_SAMPLES" ] && [ "$bad" = 1 ] && bad_in_degraded_window=$((bad_in_degraded_window + 1))
+    [ "$from_end" -le "$NET_RECOVERED_SAMPLES" ] && [ "$bad" = 0 ] && clean_in_recover_window=$((clean_in_recover_window + 1))
+  done <<EOF
+$lines
+EOF
+  read -r state since < "$NET_STATE" 2>/dev/null
+  if [ "$total" -ge "$NET_DEGRADED_SAMPLES" ] && [ "$bad_in_degraded_window" = "$NET_DEGRADED_SAMPLES" ]; then
+    if [ "${state:-0}" != 1 ]; then
+      printf '1 %s\n' "$now" > "$NET_STATE" 2>/dev/null || true
+      log "📶 network DEGRADED (last ${NET_DEGRADED_SAMPLES} Wi-Fi samples: loss>=${NET_DEGRADED_LOSS_PCT}% or p90>=${NET_DEGRADED_P90_MS}ms)"
+      log_event network degraded "${NET_DEGRADED_SAMPLES} samples at/over loss${NET_DEGRADED_LOSS_PCT}%/p90${NET_DEGRADED_P90_MS}ms"
+      snapshot_lan network_degraded
+    fi
+  elif [ "$total" -ge "$NET_RECOVERED_SAMPLES" ] && [ "$clean_in_recover_window" = "$NET_RECOVERED_SAMPLES" ]; then
+    if [ "${state:-0}" = 1 ]; then
+      lasted=$((now - ${since:-now}))
+      printf '0 0\n' > "$NET_STATE" 2>/dev/null || true
+      log "📶 network recovered (clean for ${NET_RECOVERED_SAMPLES} samples)"
+      log_event network recovered "lasted ${lasted}s"
+    fi
+  fi
 }
 
 # The battery series the app graphs. Until 2026-10-21 the only battery the NVR published was the
@@ -472,6 +565,13 @@ write_status(){ # $1=recording_ok(1/0)  $2=heartbeat(1/0, default 0)
     [ "${wf:-0}" = 1 ] && extra="${extra},\"camera_wedged\":true,\"wedged_since\":${wsince:-0}"
     # 2 = another device answers at CAM_HOST: the camera moved (DHCP) and the watchdog is looking for it.
     [ "${wf:-0}" = 2 ] && extra="${extra},\"camera_moved\":true,\"moved_since\":${wsince:-0}"
+  fi
+  # Sustained Wi-Fi trend (several bad samples in a row, see classify_net) — an EARLY signal distinct
+  # from an actual outage: this can be true while recording_ok stays true. "Watch this", not "broke".
+  if [ -r "$NET_STATE" ]; then
+    local nf nsince
+    read -r nf nsince < "$NET_STATE" 2>/dev/null
+    [ "${nf:-0}" = 1 ] && extra="${extra},\"net_degraded\":true,\"net_degraded_since\":${nsince:-0}"
   fi
   # Wi-Fi signal from the cached periodic sample (sample_wifi does the single radio read, every
   # WIFI_SAMPLE_SECS). Emitted on EVERY status write — including the ok<->down transition — so the
@@ -624,6 +724,23 @@ fail_anchor(){ # $1 = now ; prints the epoch the produced=0 spell should count f
   if [ "$m" -gt 0 ] && [ "$m" -le "$now" ] && [ "$((now - m))" -lt "$WEDGE_AFTER_SECS" ]; then echo "$m"; else echo "$now"; fi
 }
 
+# Time spent out of reach is not evidence of a wedge. On 2026-12-24 the PHONE lost its Wi-Fi for 4 min;
+# 12 s after it came back the clock read "253 s without a segment", the camera answered ping, and a
+# perfectly healthy camera had its power cut (one of the day's 6, plus a minute of extra downtime). So
+# the camera must have been REACHABLE and silent for WEDGE_AFTER_SECS, not merely silent. The mark
+# lives on disk because the watchdog restarts this session on exactly those occasions.
+note_reach(){ # $1 = now ; called after every run that produced nothing
+  cam_pings 5 || printf '%s\n' "$1" > "$NOPING_STATE" 2>/dev/null || true
+}
+wedge_due(){ # $1 = now  $2 = failing since ; 0 = time to call reboot_camera
+  local noping=0
+  [ "$(($1 - $2))" -ge "$WEDGE_AFTER_SECS" ] || return 1
+  read -r noping 2>/dev/null < "$NOPING_STATE" || true
+  case "$noping" in ''|*[!0-9]*) noping=0;; esac
+  [ "$noping" = "$1" ] && return 0                         # unreachable right now: reboot_camera reports it as such
+  [ "$(($1 - noping))" -ge "$WEDGE_AFTER_SECS" ]
+}
+
 # Who answers at CAM_HOST? camera-locate.py's verdict (ok|denied|closed|silent|unreachable); empty when
 # the helper is missing or fails, which keeps the old behaviour (ping alone decides).
 cam_identity(){
@@ -663,7 +780,7 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
   # cadence for as long as the camera stays stuck, and events.jsonl is a small, trimmed budget that a
   # repeating alert would burn (2026-08-26: 1475 lines in 4.5h left only ~4h of history).
   local prev; read -r prev _ 2>/dev/null < "$WEDGE_STATE" || prev=0
-  [ "${prev:-0}" = 1 ] || log_event recording wedged "rtsp dead ${downfor}s, host up"
+  [ "${prev:-0}" = 1 ] || { log_event recording wedged "rtsp dead ${downfor}s, host up"; snapshot_lan wedged; }
   # Publish it for the keeper -> status.json -> app. Before this, the classifier's verdict lived ONLY
   # in the local log: on 2026-08-12 it printed "REBOOT REQUIRED" 68 times over ~11h and nothing that
   # could reach the user ever learned about it.
@@ -672,8 +789,20 @@ reboot_camera(){ # $1 = seconds we've been failing continuously
   return 0
 }
 
-# Cut and restore the camera's power via CAM_POWER_CMD, at most once per REBOOT_EVERY_SECS and
-# REBOOT_MAX_PER_DAY times a day -- both read from disk, so no restart can reset them. Returns 0 only
+# Seconds to leave between power-cycles once $1 have been made today: REBOOT_EVERY_SECS for the first
+# REBOOT_FAST_PER_DAY, then 3x, 6x... up to REBOOT_SLOW_MAX_SECS.
+reboot_gap(){
+  local g="$REBOOT_EVERY_SECS" i
+  if [ "$1" -ge "$REBOOT_FAST_PER_DAY" ]; then
+    g=$((g * 3)); i="$REBOOT_FAST_PER_DAY"
+    while [ "$i" -lt "$1" ] && [ "$g" -lt "$REBOOT_SLOW_MAX_SECS" ]; do g=$((g * 2)); i=$((i + 1)); done
+    [ "$g" -gt "$REBOOT_SLOW_MAX_SECS" ] && g="$REBOOT_SLOW_MAX_SECS"
+  fi
+  echo "$g"
+}
+
+# Cut and restore the camera's power via CAM_POWER_CMD, no more often than reboot_gap allows -- count
+# and time are read from disk, so no restart can reset them. Returns 0 only
 # when the command was actually run and succeeded. (The P2P reboot the vendor app uses was captured
 # 2026-07-28 but can't be replayed: per-session tokens + unknown cipher; see docs/INCIDENTS.md.)
 power_cycle_camera(){ # $1 = seconds we've been failing continuously
@@ -682,19 +811,13 @@ power_cycle_camera(){ # $1 = seconds we've been failing continuously
   now=$(date +%s); day=$(date +%Y%m%d)
   read -r rday rcount rlast 2>/dev/null < "$REBOOT_STATE" || true
   case "$rcount" in ''|*[!0-9]*) rcount=0;; esac
-  case "${rlast#-}" in ''|*[!0-9]*) rlast=0;; esac          # -1 = "cap already announced"
+  case "$rlast" in ''|*[!0-9]*) rlast=0;; esac
   [ "$rday" = "$day" ] || rcount=0
-  if [ "$((now - rlast))" -lt "$REBOOT_EVERY_SECS" ]; then return 1; fi
-  if [ "$rcount" -ge "$REBOOT_MAX_PER_DAY" ]; then
-    # Say it once per stuck spell (rlast only moves on an attempt), then stay quiet.
-    [ "$rlast" = -1 ] || { log "🛑 camera power-cycle cap reached ($rcount today) — leaving it to a human"
-                           log_event recording reboot_capped "$rcount power-cycles today"; }
-    printf '%s %s %s\n' "$day" "$rcount" -1 > "$REBOOT_STATE" 2>/dev/null || true
-    return 1
-  fi
+  [ "$((now - rlast))" -ge "$(reboot_gap "$rcount")" ] || return 1
   rcount=$((rcount+1))
   printf '%s %s %s\n' "$day" "$rcount" "$now" > "$REBOOT_STATE" 2>/dev/null || true   # BEFORE running: a crash mid-cycle still counts
-  log "🔌 power-cycling camera ($rcount/$REBOOT_MAX_PER_DAY today, wedged ${1}s)"
+  log "🔌 power-cycling camera (#$rcount today, wedged ${1}s)"
+  [ "$rcount" = "$REBOOT_FAST_PER_DAY" ] && log_event recording reboot_slowed "$rcount power-cycles today, spacing them out"
   timeout 90 sh -c "$CAM_POWER_CMD" >>"$LOG" 2>&1; rc=$?
   if [ "$rc" = 0 ]; then log_event recording power_cycled "attempt $rcount today after ${1}s wedged"
   else log "!! power-cycle command failed (rc=$rc)"; log_event recording power_cycle_failed "rc=$rc"; fi
@@ -805,7 +928,8 @@ segmenter_loop(){
     else
       [ "$firstfail" = 0 ] && firstfail=$(fail_anchor "$now")
       printf 'DOWN %s %s\n' "$firstfail" "$firstfail" > "$SEG_STATE" 2>/dev/null || true
-      if [ "$((now - firstfail))" -ge "$WEDGE_AFTER_SECS" ] && [ "$((now - last_reboot))" -ge "$REBOOT_EVERY_SECS" ]; then
+      note_reach "$now"
+      if wedge_due "$now" "$firstfail" && [ "$((now - last_reboot))" -ge "$REBOOT_EVERY_SECS" ]; then
         reboot_camera "$((now - firstfail))"; last_reboot="$now"
       fi
     fi
@@ -1349,6 +1473,13 @@ svc_state_sync(){
   [ "$(( now2 - ts ))" -le "$SYNC_STALE_SECS" ] && printf '1' || printf '0'
 }
 
+# build_clip for one motion window, leaving a mark while it runs so a restart can pick it up again.
+build_window(){ # $1 = event start  $2 = event end  $3 = segment still being written ("" = none)
+  { : > "$BUILD_DIR/$1_$2"; } 2>/dev/null || true
+  build_clip "$(($1 - PREROLL))" "$(($2 + POSTROLL))" "$3"
+  rm -f "$BUILD_DIR/$1_$2"
+}
+
 keeper_loop(){
   local now newest newest_start es el clip_start clip_end ss
   local rec_state="" last_hb=0 started rec_ok mt age rec_mode_seen="" cur_mode last_maint=0 det_seen="" cur_det wedge_seen="" cur_wedge
@@ -1564,12 +1695,12 @@ keeper_loop(){
             # camera before the motion "closes" — still yields a saved clip instead of being dropped
             # when the ring is pruned. Pass no "open" segment to skip (nothing is being written).
             log "🛟 finalizing orphan window ($es..$el): recording down, preserving footage"
-            build_clip "$clip_start" "$clip_end" "" &
+            build_window "$es" "$el" "" &
           else
             echo "$es $el" >> "$MWIN.keep"        # still recording; retry later
           fi
         elif [ "$((now - el))" -le "$((RING_KEEP_MIN*60))" ]; then
-          build_clip "$clip_start" "$clip_end" "$newest" &   # ready: trim (in background)
+          build_window "$es" "$el" "$newest" &   # ready: trim (in background)
         fi
         # (if too old -> segments already pruned -> dropped by not re-writing it)
       done < "$MWIN"

@@ -455,6 +455,7 @@
     <string name="health_camera_moved">%s: cambió de dirección en la red — buscándola (vuelve sola en unos minutos)</string>
     <string name="health_camera_wedged">%s: la cámara está colgada — desconéctala y vuelve a conectarla</string>
     <string name="health_detector_down">%s: grabando pero SIN detección — no se están guardando videos</string>
+    <string name="health_net_degraded">%s: el Wi-Fi viene empeorando — si sigue así, espera unos minutos de cortes</string>
     <string name="health_no_signal">%s: sin señal (no está grabando)</string>
     <string name="health_not_reporting">%s: sin reportar (revisa el teléfono)</string>
     <string name="health_low_battery">%1$s: batería baja %2$d%% (conéctalo)</string>

@@ -112,6 +112,12 @@ Cameras/<cam>/status.json
   *healthy* if it actually **wrote a segment** — runs that hang at open for the RTSP timeout (~10 s)
   and die empty count as failures, so the backoff engages during a bad spell instead of retrying
   every 5 s forever.
+  With a smart plug configured the NVR also cuts the camera's power, but only after the camera has been
+  *reachable and silent* for 240 s: time when the phone itself was offline is not evidence of a wedge.
+  After six cycles in a day they are spaced out, up to one an hour, and never stop.
+- **Phone off Wi-Fi.** Android can stop looking for networks while the screen is off, and once left the
+  phone offline for almost 19 hours. The watchdog lights the screen and asks for the saved network, then
+  alternates with switching the radio off and on (`WifiNudge.java`), slowing to one attempt every 10 min.
 - **Blind-detector recovery.** The detector can die independently of recording: the ring keeps
   filling perfectly while *no clip is ever built* (clips are motion-triggered), which looks exactly
   like a quiet day — a failure mode that once hid for hours. The watchdog now watches the detector's
@@ -132,7 +138,8 @@ The NVR writes `status.json` per camera: `recording_ok` (segment freshness), `up
 every ~20 min, independent of whether there's motion), `down_since` while recording is down, optional
 `battery`/`charging` (via Termux:API), and a set of quality/liveness signals — `rec_mode` (2K vs the
 360p fallback) + hourly 2K-drop count, `detector_ok`, `camera_wedged`, `disk_free_mb`, and the phone's
-Wi-Fi `rssi`/`wifi_freq_mhz`. The app reads these and distinguishes the failure modes that need
+Wi-Fi `rssi`/`wifi_freq_mhz`, plus `net_degraded` when several samples in a row show loss or high
+latency, an early warning before anything drops. The app reads these and distinguishes the failure modes that need
 *different actions*: **camera down** (not recording), **camera wedged** (pings but refuses RTSP — needs
 a power-cycle, not a wait), **blind detector** (recording fine but nothing detected ⇒ no clips built),
 **not reporting** (heartbeat stale ⇒ phone probably off/offline), **recording in 360p**, **disk low**,

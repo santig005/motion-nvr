@@ -288,6 +288,8 @@ class DriveClient(
                             canUnplug = j.optBoolean("can_unplug", false),
                             camHost = j.optString("cam_host", "").takeIf { it.isNotBlank() },
                             cameraMoved = j.optBoolean("camera_moved", false),
+                            netDegraded = j.optBoolean("net_degraded", false),
+                            netDegradedSince = if (j.has("net_degraded_since")) j.optLong("net_degraded_since") else null,
                         )
                     }
                 }

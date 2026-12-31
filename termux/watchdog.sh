@@ -42,6 +42,11 @@ declare -A RELOC_LAST=()                          # per camera: epoch of the las
 PHONE_POWER_PY="${PHONE_POWER_PY:-$HOME/phone-power.py}"     # charges THIS phone through its smart plug (see charger_tick)
 PHONE_PLUG_CONF="${PHONE_PLUG_CONF:-$HOME/.phone-plug.json}" # opt-in: no config file => no charger control at all
 PHONE_POWER_EVERY="${PHONE_POWER_EVERY:-300}"                # seconds between charge-control passes
+WIFI_NUDGE_JAR="${WIFI_NUDGE_JAR:-$HOME/wifi-nudge.jar}"     # puts THIS phone back on Wi-Fi (see wifi_tick); no file => feature off
+WIFI_DOWN_KICK="${WIFI_DOWN_KICK:-90}"                       # seconds off Wi-Fi before the first attempt (90 = seen down twice in a row)
+WIFI_FAST_TRIES="${WIFI_FAST_TRIES:-5}"                      # attempts made on every cycle before slowing down
+WIFI_SLOW_EVERY="${WIFI_SLOW_EVERY:-600}"                    # seconds between attempts after that, for as long as it takes
+PHONE_EVENTS="${PHONE_EVENTS:-/sdcard/Movies/Camaras/events.jsonl}"  # events about the phone itself, not a camera
 mkdir -p "$(dirname "$LOG")"
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
 
@@ -343,6 +348,61 @@ charger_tick(){
   CHG_PID=$!
 }
 
+# THE PHONE FELL OFF WI-FI (2026-12-23, 18 h 45 min). The router was fine and the phone was on, even
+# charging, but Android stops looking for networks while the screen is off: it rejoined the second a
+# person woke it. Same signature as 2026-08-14. So do what that person did -- light the screen
+# (WifiNudge.java) -- while asking for the saved network, and if that is not enough, switch the radio
+# off and on. The first live test (2026-12-24) needed 4 attempts: the screen was going dark every 3 s.
+#
+# There is no ceiling on purpose, unlike the camera ladder: an attempt restarts nothing and records
+# nothing less, it only lights the screen for a few seconds, and giving up means staying offline until
+# somebody walks over. Attempts just get spaced out (a router that is off all night is not hammered).
+# "Cannot tell" (termux-api hung or missing) is not "down": it changes nothing.
+WIFI_SINCE=0; WIFI_TRIES=0; WIFI_LAST=0; WIFI_NET=-1        # WIFI_NET: Android's id of the network we were last on
+wifi_state(){ # prints "up <network id>" | down | unknown
+  local j
+  j=$(timeout 8 termux-wifi-connectioninfo 2>/dev/null </dev/null) || { echo unknown; return; }
+  case "$j" in
+    *'"supplicant_state": "COMPLETED"'*) echo "up $(printf '%s' "$j" | grep -o '"network_id": *[0-9]*' | grep -o '[0-9]*$')" ;;
+    *'"supplicant_state"'*)              echo down ;;
+    *)                                   echo unknown ;;
+  esac
+}
+wifi_nudge(){ # $1 = heal|cycle  $2 = network id (-1 = unknown)
+  ( unset LD_LIBRARY_PATH LD_PRELOAD; export CLASSPATH="$WIFI_NUDGE_JAR"
+    timeout 60 /system/bin/app_process / WifiNudge "$1" 30 "$2" 2>&1 </dev/null | head -n 1 | cut -c1-300 )
+}
+phone_event(){ # $1=ev  $2=msg
+  printf '{"ts":%d,"cam":null,"svc":"wifi","ev":"%s","msg":"%s"}\n' "$(date +%s)" "$1" "$2" >> "$PHONE_EVENTS" 2>/dev/null || true
+}
+wifi_tick(){
+  [ -r "$WIFI_NUDGE_JAR" ] || return 0
+  local now how out st net
+  now=$(date +%s)
+  read -r st net <<< "$(wifi_state)"
+  case "$st" in
+    up)
+      WIFI_NET="${net:--1}"
+      if [ "$WIFI_TRIES" -gt 0 ]; then
+        log "✅ Wi-Fi back after $(( now - WIFI_SINCE ))s and $WIFI_TRIES attempt(s)"
+        phone_event up "back after $(( now - WIFI_SINCE ))s, $WIFI_TRIES attempts"
+        RELOC_LAST=()                                      # leases may have moved meanwhile: look for the cameras now
+      fi
+      WIFI_SINCE=0; WIFI_TRIES=0; WIFI_LAST=0
+      return 0 ;;
+    down) ;;
+    *) return 0 ;;
+  esac
+  [ "$WIFI_SINCE" -gt 0 ] || WIFI_SINCE="$now"
+  [ "$(( now - WIFI_SINCE ))" -ge "$WIFI_DOWN_KICK" ] || return 0
+  if [ "$WIFI_TRIES" -ge "$WIFI_FAST_TRIES" ] && [ "$(( now - WIFI_LAST ))" -lt "$WIFI_SLOW_EVERY" ]; then return 0; fi
+  WIFI_TRIES=$((WIFI_TRIES + 1)); WIFI_LAST="$now"
+  how=heal; [ "$WIFI_TRIES" -ge 3 ] && [ "$(( WIFI_TRIES % 2 ))" = 1 ] && how=cycle   # 3rd, 5th, 7th...
+  [ "$WIFI_TRIES" = 1 ] && phone_event down "phone off Wi-Fi, trying to reconnect"
+  out=$(wifi_nudge "$how" "$WIFI_NET")
+  log "📶 phone off Wi-Fi for $(( now - WIFI_SINCE ))s: attempt $WIFI_TRIES ($how): $out"
+}
+
 # Test hook: `WATCHDOG_LIB=1 . watchdog.sh` loads the functions without entering the supervision
 # loop, so the recovery ladder above can be unit-tested. Must stay the last line before the loop.
 [ "${WATCHDOG_LIB:-0}" = 1 ] && return 0
@@ -355,6 +415,7 @@ while true; do
   if [ "$(( $(date +%s) - last_registry ))" -ge "$REGISTRY_EVERY" ]; then
     refresh_registry_async; last_registry=$(date +%s)
   fi
+  wifi_tick                                                 # before the cameras: without Wi-Fi none of them can be reached
   for cam in $CAMS; do
     supervise_cam "$cam"
   done

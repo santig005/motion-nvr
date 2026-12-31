@@ -59,7 +59,7 @@ flowchart LR
 - **Self-healing.** The watchdog revives dead sessions and a blind detector, with backoff and a limit on
   attempts. If the 360p stream stays down, motion is searched for in the ring instead. A camera that
   changed address is found again by its RTSP credentials, and a hung one can be power-cycled through a
-  smart plug.
+  smart plug. If the phone itself drops off Wi-Fi, it lights its own screen to make Android reconnect.
 - **Detection on the viewing phone.** A small TFLite model labels each clip as person, vehicle, animal or
   none. It filters what is shown and announced, never what is recorded, and if the model is missing every
   alert goes through.
@@ -102,7 +102,7 @@ surviving reboots:
 pkg install -y ffmpeg tmux openssh grep rclone python
 git clone https://github.com/santig005/motion-nvr && cd motion-nvr/termux
 cp cam.env.example ~/cam1.env      # edit it: your camera's RTSP address, user and password
-cp *.sh camera-locate.py ~/ && chmod +x ~/*.sh
+cp *.sh camera-locate.py wifi-nudge.jar ~/ && chmod +x ~/*.sh
 termux-setup-storage
 rclone config                      # create a Google Drive remote called "gdrive"
 ~/boot-start-cam.sh                # starts the watchdog, which starts everything else
@@ -123,10 +123,10 @@ bash termux/tests/test-cloud-sync.sh    # upload queue and logs
 python3 termux/tests/test-camera-locate.py
 python3 termux/tests/test-camera-power.py
 python3 termux/tests/test-phone-power.py
-bash termux/tests/mutation-check.sh     # puts 42 fixed bugs back, one by one; the tests must catch each
+bash termux/tests/mutation-check.sh     # puts 51 fixed bugs back, one by one; the tests must catch each
 ```
 
-They need no camera, phone or network: 284 checks in all. [CI](.github/workflows/ci.yml) runs them on
+They need no camera, phone or network: 325 checks in all. [CI](.github/workflows/ci.yml) runs them on
 every push, along with the demo above, the app build and 65 JVM tests.
 
 ## Limitations

@@ -61,7 +61,7 @@ QUEUE_MAX_BATCHES="${QUEUE_MAX_BATCHES:-6}"                 # per cycle, so the 
 QUEUE_CYCLE_SECS="${QUEUE_CYCLE_SECS:-120}"                 # no NEW batch starts after this long in one drain: a backlog must not freeze the loop
 QUEUE_MAX_TRIES="${QUEUE_MAX_TRIES:-5}"                     # NON-transient failures before a marker is set aside (the scans still upload the file)
 FAST_EVERY="${FAST_EVERY:-300}"                             # today-folder scan, now only the backstop behind the queue
-EVENTS_MAX_KB="${EVENTS_MAX_KB:-256}"                         # trim each events.jsonl to its newest half past this (line boundaries)
+EVENTS_MAX_KB="${EVENTS_MAX_KB:-2048}"                        # trim each events.jsonl to its newest half past this (line boundaries). 2026-11-23: at this week's (elevated) event rate the old 256 KB held only ~11 days; this targets ~60+ even on a bad week -- a size cap halves instead of dropping a fixed window, so a quiet month stretches it well past that
 mkdir -p "$(dirname "$LOG")" "$CAMERAS_DIR"
 log(){ echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 

@@ -61,7 +61,8 @@ flowchart LR
 - **Se repara solo.** El watchdog revive las sesiones muertas y al detector ciego, con esperas crecientes y
   un límite de intentos. Si el stream de 360p sigue caído, el movimiento se busca en el buffer. A una
   cámara que cambió de dirección la encuentra por sus credenciales RTSP, y a una colgada le puede cortar la
-  corriente con un enchufe inteligente.
+  corriente con un enchufe inteligente. Si es el celular el que se cae del Wi-Fi, enciende su propia pantalla para que
+  Android se vuelva a conectar.
 - **Reconocimiento en el celular donde se ven los clips.** Un modelo TFLite pequeño etiqueta cada clip:
   persona, vehículo, animal o nada. Filtra lo que se muestra y se avisa, nunca lo que se graba, y si falta
   el modelo pasan todas las alertas.
@@ -104,7 +105,7 @@ todos los pasos, incluido cómo hacer que sobreviva a los reinicios:
 pkg install -y ffmpeg tmux openssh grep rclone python
 git clone https://github.com/santig005/motion-nvr && cd motion-nvr/termux
 cp cam.env.example ~/cam1.env      # edítalo: dirección RTSP, usuario y contraseña de tu cámara
-cp *.sh camera-locate.py ~/ && chmod +x ~/*.sh
+cp *.sh camera-locate.py wifi-nudge.jar ~/ && chmod +x ~/*.sh
 termux-setup-storage
 rclone config                      # crea un remoto de Google Drive llamado "gdrive"
 ~/boot-start-cam.sh                # arranca el watchdog, que arranca todo lo demás
@@ -125,10 +126,10 @@ bash termux/tests/test-cloud-sync.sh    # cola de subida y registros
 python3 termux/tests/test-camera-locate.py
 python3 termux/tests/test-camera-power.py
 python3 termux/tests/test-phone-power.py
-bash termux/tests/mutation-check.sh     # reintroduce 42 errores ya corregidos, uno por uno; las pruebas deben detectarlos
+bash termux/tests/mutation-check.sh     # reintroduce 51 errores ya corregidos, uno por uno; las pruebas deben detectarlos
 ```
 
-No necesitan cámara, celular ni red: son 284 verificaciones. El [CI](.github/workflows/ci.yml) las corre en
+No necesitan cámara, celular ni red: son 325 verificaciones. El [CI](.github/workflows/ci.yml) las corre en
 cada push, junto con la demo de arriba, la compilación de la app y 65 pruebas de JVM.
 
 ## Limitaciones

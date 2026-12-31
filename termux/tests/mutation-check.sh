@@ -101,10 +101,20 @@ mutate "stall: judge by the ring, not the process" record-preroll.sh run-tests.s
 
 # The gap read from RAM instead of disk = a restart re-arms it = power-cycle loop.
 mutate "power-cycle: persisted gap" record-preroll.sh run-tests.sh \
-  's/  if \[ "\$\(\(now - rlast\)\)" -lt "\$REBOOT_EVERY_SECS" \]; then return 1; fi\n//s'
+  's/  \[ "\$\(\(now - rlast\)\)" -ge "\$\(reboot_gap "\$rcount"\)" \] \|\| return 1\n//s'
 
-mutate "power-cycle: daily cap" record-preroll.sh run-tests.sh \
-  's/  if \[ "\$rcount" -ge "\$REBOOT_MAX_PER_DAY" \]; then/  if false; then/s'
+mutate "power-cycle: they get spaced out" record-preroll.sh run-tests.sh \
+  's/  if \[ "\$1" -ge "\$REBOOT_FAST_PER_DAY" \]; then/  if false; then/s'
+
+# The cap itself: six tries and then nothing until midnight.
+mutate "power-cycle: never gives up for the day" record-preroll.sh run-tests.sh \
+  's/(  \[ "\$rday" = "\$day" \] \|\| rcount=0\n)/$1  [ "\$rcount" -ge "\$REBOOT_FAST_PER_DAY" ] && return 1\n/s'
+
+mutate "restart: pending events are kept" record-preroll.sh run-tests.sh \
+  's/\nrestore_windows\n/\n: > "\$MWIN"\n/s'
+
+mutate "restart: a clip being built is owed again" record-preroll.sh run-tests.sh \
+  's/echo "\$\{n%_\*\} \$\{n#\*_\}" >> "\$MWIN"; //s'
 
 # Power-cycling an unreachable camera hides power/network faults behind pointless relay clicks.
 mutate "power-cycle: only when wedged" record-preroll.sh run-tests.sh \
@@ -219,6 +229,28 @@ mutate "reboot: another device's IP is no wedge" record-preroll.sh run-tests.sh 
 # An unanchored host match would also rewrite 192.168.101.230 when the old IP is .23.
 mutate "relocation: host match is anchored" watchdog.sh test-watchdog.sh \
   's/\(\[@\/\]\)\$\{old\/\/\.\/\\\\\.\}:/([@\/])\${old\/\/.\/\\\\.}/s'
+
+printf '\n\033[1mPhone Wi-Fi — nobody there to wake the screen (2026-12-23)\033[0m\n'
+
+# Reading "cannot tell" as offline would blink the screen and cycle a healthy radio all day.
+mutate "wifi: unknown is not down" watchdog.sh test-watchdog.sh \
+  's/    down\) ;;\n    \*\) return 0 ;;/    *) ;;/s'
+
+mutate "wifi: a single bad reading is ignored" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$\(\( now - WIFI_SINCE \)\)" -ge "\$WIFI_DOWN_KICK" \] \|\| return 0\n//s'
+
+mutate "wifi: attempts slow down" watchdog.sh test-watchdog.sh \
+  's/  if \[ "\$WIFI_TRIES" -ge "\$WIFI_FAST_TRIES" \][^\n]*\n//s'
+
+mutate "wifi: escalates to a radio off\/on" watchdog.sh test-watchdog.sh \
+  's/  how=heal; [^\n]*\n/  how=heal\n/s'
+
+# The healthy camera that lost its power because the PHONE had been offline.
+mutate "wedge: time out of reach does not count" record-preroll.sh run-tests.sh \
+  's/  \[ "\$\(\(\$1 - noping\)\)" -ge "\$WEDGE_AFTER_SECS" \]\n/  return 0\n/s'
+
+mutate "wifi: cameras are looked for on return" watchdog.sh test-watchdog.sh \
+  's/        RELOC_LAST=\(\)[^\n]*\n//s'
 
 echo
 if [ "$SURVIVED" -eq 0 ]; then

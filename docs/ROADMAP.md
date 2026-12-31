@@ -26,7 +26,7 @@ and cheap *hardware* (a mini UPS).
 | 8. Intelligence (on-device detection) | 🟡 ~60% | **Phase 1 shipped** (person/vehicle/animal label, badge, filter, backfill); Phases 2–3 open |
 | 9. Power resilience | 🟡 ~30% | NVR phone charges itself through a smart plug; camera + router still die with the mains |
 | 10. Multi-camera | ✅ ~90% | see [`MULTICAMERA_ARCHITECTURE.md`](plans/MULTICAMERA_ARCHITECTURE.md); per-camera retention (B5) now optional |
-| —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~280 NVR test cases + mutation check, JVM tests, AppNav split done |
+| —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~325 NVR test cases + mutation check, JVM tests, AppNav split done |
 
 Overall: **~95% of the original vision.** What remains is qualitatively different from what was
 built — it is not more of the same.
@@ -52,7 +52,7 @@ changes how the work reads to anyone else — including a reviewer or an intervi
 
 The state at the 2026-08-02 audit: 73 commits, ~9.4k lines of Kotlin, ~1.3k of bash, **zero tests and
 zero CI**. As of 2026-10-22: **H1 (CI), H3 (AppNav split) and H4 (INCIDENTS.md) are done**, and
-**H2 is well under way** — ~280 NVR test cases across six suites (clip boundaries, wedge/power-cycle,
+**H2 is well under way** — ~325 NVR test cases across six suites (clip boundaries, wedge/power-cycle,
 watchdog recovery ladder, upload queue, camera relocation, phone charger), a mutation check that
 proves those suites actually fail when a fixed bug is reintroduced, and JVM tests over the app's pure
 logic. What H2 still lacks is anything ViewModel-shaped (see the blocker below).
@@ -205,8 +205,8 @@ can't reach the plug, so keep a short daily "on" schedule in the plug's own app 
 
 A Tuya plug on the camera, driven locally (`termux/camera-power.py`, no cloud): when the camera wedges
 (pings, but serves no video on either channel) the NVR cuts its power and the **plug's own countdown**
-restores it, so a crashed NVR can never leave the camera unpowered. Guarded by a persisted gap and a
-daily cap, and by an identity check so it never cycles a different device that took the camera's IP.
+restores it, so a crashed NVR can never leave the camera unpowered. Guarded by a persisted gap that
+grows after six cycles in a day (it was a daily cap until 2026-12-24), and by an identity check so it never cycles a different device that took the camera's IP.
 In the week of 10-14 → 10-21 it resolved all three wedges unattended. On 2026-10-22 the trigger was
 tightened from 360 s to 240 s of silence (no self-clearing outage in 26 days lasted past 198 s), with
 the clock starting at the last segment the camera delivered — about 3 minutes less lost per wedge.
