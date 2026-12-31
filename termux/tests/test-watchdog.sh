@@ -406,5 +406,40 @@ eq "disassociated → down"   "down"    "$(OUT='{ "rssi": -127, "supplicant_stat
 eq "termux-api hung → unknown" "unknown" "$(OUT='' RC=124 wstate)"
 eq "termux-api error text → unknown" "unknown" "$(OUT='{ "API_ERROR": "x" }' wstate)"
 
+# =================================================================================================
+describe "the remote tunnel stayed down (2026-12-31, no live view away from home)"
+# =================================================================================================
+# Same notation as wifi_run. Prints the minute of each attempt | the events reported.
+tun_run(){ ( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1
+  T=1786900000; date(){ echo "$T"; }; log(){ :; }; WIFI_SINCE="${OFFLINE:-0}"; TUNNEL_PKG="${PKG-com.tailscale.ipn}"
+  PHONE_EVENTS="$SANDBOX/phone.events"; : > "$PHONE_EVENTS"; : > "$SANDBOX/tun"
+  tunnel_installed(){ [ -z "${ABSENT:-}" ]; }; tunnel_connect(){ echo $(( (T - 1786900000) / 60 )) >> "$SANDBOX/tun"; }
+  for w in $1; do
+    S="${w%\**}"; tunnel_state(){ echo "$S"; }
+    for _ in $(seq 1 "${w#*\*}"); do tunnel_tick; T=$((T + 120)); done
+  done
+  printf '%s|%s' "$(tr '\n' ' ' < "$SANDBOX/tun")" \
+    "$(grep -o '"svc":"tunnel","ev":"[a-z]*"' "$PHONE_EVENTS" | cut -d'"' -f8 | tr '\n' ' ')" ); }
+
+eq "tunnel up all along → nothing happens"         "|"               "$(tun_run 'up*30')"
+eq "one bad reading → no attempt"                  "|"               "$(tun_run 'up*2 down*1 up*5')"
+eq "state unreadable → never treated as down"      "|"               "$(tun_run 'unknown*30')"
+eq "down twice → asks once, and reports it"        "2 |down "        "$(tun_run 'down*5')"
+eq "back up → reports it"                          "2 |down up "     "$(tun_run 'down*2 up*3')"
+eq "cannot come up → 3 tries 10 min apart, then hourly (each may cost seconds of footage)" \
+   "2 12 22 82 142 202 |down " "$(tun_run 'down*120')"
+eq "phone off Wi-Fi → waits for the Wi-Fi"         "|"               "$(OFFLINE=1786890000 tun_run 'down*30')"
+eq "VPN app not installed → feature off"           "|"               "$(ABSENT=1 tun_run 'down*30')"
+eq "switched off in the config → feature off"      "|"               "$(PKG= tun_run 'down*30')"
+
+# Parsing, against real ifconfig output from the phone.
+tstate(){ ( WATCHDOG_LIB=1 . "$SUT" >/dev/null 2>&1; timeout(){ shift; "$@"; }; ifconfig(){ printf '%s' "$OUT"; }; tunnel_state ); }
+LO=$'lo: flags=73<UP,LOOPBACK,RUNNING>  mtu 65536\n        inet 127.0.0.1  netmask 255.0.0.0\n'
+WL=$'wlan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500\n        inet 192.0.2.11  netmask 255.255.255.0\n'
+eq "a tun interface → up"          "up"      "$(OUT="$LO"$'tun0: flags=81<UP,POINTOPOINT,RUNNING>  mtu 1280\n'"$WL" tstate)"
+eq "tun listed first → up"         "up"      "$(OUT=$'tun0: flags=81<UP,POINTOPOINT,RUNNING>  mtu 1280\n'"$WL" tstate)"
+eq "no tun interface → down"       "down"    "$(OUT="$LO$WL" tstate)"
+eq "ifconfig printed nothing → unknown" "unknown" "$(OUT='' tstate)"
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

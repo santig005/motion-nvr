@@ -252,6 +252,18 @@ mutate "wedge: time out of reach does not count" record-preroll.sh run-tests.sh 
 mutate "wifi: cameras are looked for on return" watchdog.sh test-watchdog.sh \
   's/        RELOC_LAST=\(\)[^\n]*\n//s'
 
+printf '\n\033[1mRemote tunnel — live view away from home (2026-12-31)\033[0m\n'
+
+mutate "tunnel: unknown is not down" watchdog.sh test-watchdog.sh \
+  's/(TUNNEL_LAST=0\n      return 0 ;;\n)    down\) ;;\n    \*\) return 0 ;;/$1    *) ;;/s'
+
+# Without the spacing, an expired login would reset the recording every cycle, all day.
+mutate "tunnel: attempts are spaced out" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$\(\( now - TUNNEL_LAST \)\)" -ge "\$gap" \] \|\| return 0\n//s'
+
+mutate "tunnel: waits for the Wi-Fi" watchdog.sh test-watchdog.sh \
+  's/  \[ "\$WIFI_SINCE" = 0 \] \|\| return 0[^\n]*\n//s'
+
 echo
 if [ "$SURVIVED" -eq 0 ]; then
   printf '\033[1mAll mutants killed — every fix and every guard is covered by a test that fails without it.\033[0m\n'

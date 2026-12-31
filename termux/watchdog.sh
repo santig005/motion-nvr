@@ -46,6 +46,11 @@ WIFI_NUDGE_JAR="${WIFI_NUDGE_JAR:-$HOME/wifi-nudge.jar}"     # puts THIS phone b
 WIFI_DOWN_KICK="${WIFI_DOWN_KICK:-90}"                       # seconds off Wi-Fi before the first attempt (90 = seen down twice in a row)
 WIFI_FAST_TRIES="${WIFI_FAST_TRIES:-5}"                      # attempts made on every cycle before slowing down
 WIFI_SLOW_EVERY="${WIFI_SLOW_EVERY:-600}"                    # seconds between attempts after that, for as long as it takes
+TUNNEL_PKG="${TUNNEL_PKG-com.tailscale.ipn}"                 # VPN app that carries the live view away from home (see tunnel_tick); empty = feature off
+TUNNEL_DOWN_KICK="${TUNNEL_DOWN_KICK:-90}"                   # seconds without the tunnel before the first attempt
+TUNNEL_FAST_TRIES="${TUNNEL_FAST_TRIES:-3}"                  # attempts TUNNEL_EVERY apart; after them, TUNNEL_SLOW_EVERY apart
+TUNNEL_EVERY="${TUNNEL_EVERY:-600}"
+TUNNEL_SLOW_EVERY="${TUNNEL_SLOW_EVERY:-3600}"
 PHONE_EVENTS="${PHONE_EVENTS:-/sdcard/Movies/Camaras/events.jsonl}"  # events about the phone itself, not a camera
 mkdir -p "$(dirname "$LOG")"
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
@@ -372,8 +377,8 @@ wifi_nudge(){ # $1 = heal|cycle  $2 = network id (-1 = unknown)
   ( unset LD_LIBRARY_PATH LD_PRELOAD; export CLASSPATH="$WIFI_NUDGE_JAR"
     timeout 60 /system/bin/app_process / WifiNudge "$1" 30 "$2" 2>&1 </dev/null | head -n 1 | cut -c1-300 )
 }
-phone_event(){ # $1=ev  $2=msg
-  printf '{"ts":%d,"cam":null,"svc":"wifi","ev":"%s","msg":"%s"}\n' "$(date +%s)" "$1" "$2" >> "$PHONE_EVENTS" 2>/dev/null || true
+phone_event(){ # $1=ev  $2=msg  [$3=svc, default wifi]
+  printf '{"ts":%d,"cam":null,"svc":"%s","ev":"%s","msg":"%s"}\n' "$(date +%s)" "${3:-wifi}" "$1" "$2" >> "$PHONE_EVENTS" 2>/dev/null || true
 }
 wifi_tick(){
   [ -r "$WIFI_NUDGE_JAR" ] || return 0
@@ -403,6 +408,52 @@ wifi_tick(){
   log "📶 phone off Wi-Fi for $(( now - WIFI_SINCE ))s: attempt $WIFI_TRIES ($how): $out"
 }
 
+# --- The Tailscale tunnel -------------------------------------------------------------------------
+# Away from home the app reaches the cameras THROUGH this phone, which is the tailnet's router to the
+# LAN. Android does not bring that VPN back after a reboot unless it is set as always-on, and nothing
+# here noticed: recording and uploads do not use it. On 2026-12-31 it was found down on a phone that
+# had been up for 40 days. The app takes a public "connect" broadcast, so no screen is needed.
+# Coming up resets the open connections (~8 s of recording), hence the spacing between attempts: a
+# tunnel that cannot come up (login expired, switched off for good) must not cost footage all day.
+TUNNEL_SINCE=0; TUNNEL_TRIES=0; TUNNEL_LAST=0
+tunnel_state(){ # prints up | down | unknown
+  local i
+  i=$(timeout 8 ifconfig 2>/dev/null </dev/null)
+  case "$i" in
+    tun[0-9]*|*$'\n'tun[0-9]*) echo up ;;
+    *lo:*|*wlan*)              echo down ;;
+    *)                         echo unknown ;;
+  esac
+}
+tunnel_connect(){ timeout 20 am broadcast -a "$TUNNEL_PKG.CONNECT_VPN" -n "$TUNNEL_PKG/.IPNReceiver" >/dev/null 2>&1 </dev/null; }
+tunnel_installed(){ timeout 10 pm path "$TUNNEL_PKG" 2>/dev/null </dev/null | grep -q '^package:'; }
+tunnel_tick(){
+  [ -n "$TUNNEL_PKG" ] || return 0
+  [ "$WIFI_SINCE" = 0 ] || return 0                          # no network, no tunnel: wifi_tick goes first
+  local now gap
+  now=$(date +%s)
+  case "$(tunnel_state)" in
+    up)
+      if [ "$TUNNEL_TRIES" -gt 0 ]; then
+        log "✅ remote tunnel back after $(( now - TUNNEL_SINCE ))s and $TUNNEL_TRIES attempt(s)"
+        phone_event up "back after $(( now - TUNNEL_SINCE ))s, $TUNNEL_TRIES attempts" tunnel
+      fi
+      TUNNEL_SINCE=0; TUNNEL_TRIES=0; TUNNEL_LAST=0
+      return 0 ;;
+    down) ;;
+    *) return 0 ;;
+  esac
+  [ "$TUNNEL_SINCE" -gt 0 ] || TUNNEL_SINCE="$now"
+  [ "$(( now - TUNNEL_SINCE ))" -ge "$TUNNEL_DOWN_KICK" ] || return 0
+  gap="$TUNNEL_EVERY"; [ "$TUNNEL_TRIES" -lt "$TUNNEL_FAST_TRIES" ] || gap="$TUNNEL_SLOW_EVERY"
+  [ "$(( now - TUNNEL_LAST ))" -ge "$gap" ] || return 0
+  tunnel_installed || return 0
+  TUNNEL_TRIES=$((TUNNEL_TRIES + 1)); TUNNEL_LAST="$now"
+  [ "$TUNNEL_TRIES" = 1 ] && phone_event down "remote live view unreachable, reconnecting" tunnel
+  log "🛰 remote tunnel down for $(( now - TUNNEL_SINCE ))s: asking $TUNNEL_PKG to connect (attempt $TUNNEL_TRIES)"
+  tunnel_connect || true
+}
+
 # Test hook: `WATCHDOG_LIB=1 . watchdog.sh` loads the functions without entering the supervision
 # loop, so the recovery ladder above can be unit-tested. Must stay the last line before the loop.
 [ "${WATCHDOG_LIB:-0}" = 1 ] && return 0
@@ -416,6 +467,7 @@ while true; do
     refresh_registry_async; last_registry=$(date +%s)
   fi
   wifi_tick                                                 # before the cameras: without Wi-Fi none of them can be reached
+  tunnel_tick
   for cam in $CAMS; do
     supervise_cam "$cam"
   done
