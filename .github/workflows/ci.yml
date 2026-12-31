@@ -39,6 +39,40 @@ jobs:
       - name: Mutation check
         run: bash termux/tests/mutation-check.sh
 
+  # The real recorder, unmodified, against a synthetic RTSP camera (demo/run-demo.sh). The unit tests stub
+  # ffmpeg; this is the one place the whole path runs: RTSP -> ring -> detector -> trimmed clip + thumbnail.
+  demo:
+    name: End-to-end demo (synthetic camera)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg and MediaMTX
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          curl -fsSL --retry 3 -o /tmp/mtx.tar.gz https://github.com/bluenviron/mediamtx/releases/download/v1.23.0/mediamtx_v1.23.0_linux_amd64.tar.gz
+          echo "cd82c51ba450f2a495a54e3a2780c63cfe06fc2686ef453171b71759f1c30bbc  /tmp/mtx.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/mtx && tar -xzf /tmp/mtx.tar.gz -C /tmp/mtx mediamtx
+
+      - name: Record the synthetic camera for 75 s
+        run: MEDIAMTX=/tmp/mtx/mediamtx bash demo/run-demo.sh 75
+
+      - name: A clip with measured motion and a thumbnail came out
+        run: |
+          awk -F, 'NR>1 && $7>0 {ok=1} END {exit !ok}' demo/out/Cameras/demo/metrics.csv
+          find demo/out/Cameras -name 'mt_*.jpg' | grep -q .
+
+      - name: Upload the clip
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-output
+          path: |
+            demo/out/Cameras
+            demo/out/motion.log
+            demo/out/mediamtx.log
+
   shell:
     name: Shellcheck (termux)
     runs-on: ubuntu-latest
@@ -53,7 +87,7 @@ jobs:
       # Tighten this (drop continue-on-error) once the backlog of findings is triaged.
       - name: Run shellcheck on termux/*.sh
         continue-on-error: true
-        run: shellcheck termux/*.sh
+        run: shellcheck termux/*.sh demo/*.sh
 
   android:
     name: Android build (assembleDebug)
@@ -99,7 +133,7 @@ jobs:
 
       # Deliberately ONLINE (unlike the local dev workflow, which builds --offline against a
       # pre-warmed cache). CI is the place that proves the dependency set still resolves from
-      # scratch — see ROADMAP.md, H1.
+      # scratch — see docs/ROADMAP.md, H1.
       - name: assembleDebug
         run: gradle assembleDebug
 

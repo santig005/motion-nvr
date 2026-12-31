@@ -13,7 +13,7 @@ the camera still gets its power back. Verified 2026-09-25: restored by the plug 
 gap is "off" landing but the countdown not; that case is rescued by turning it straight back on.
 
 Config (private, never committed): ~/.camera-plug.json
-    {"id": "...", "key": "<local_key>", "ip": "192.168.101.22", "version": 3.5}
+    {"id": "...", "key": "<local_key>", "ip": "192.168.1.22", "version": 3.5}
 Exit: 0 = cycled and the plug reported back on; 1 = failed (plug untouched or rescued); 2 = usage.
 """
 import json, os, sys, time

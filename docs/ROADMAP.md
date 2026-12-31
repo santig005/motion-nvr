@@ -21,12 +21,12 @@ and cheap *hardware* (a mini UPS).
 | 3. Consumer app (browse / play / offline) | ✅ 100% | |
 | 4. Observability (Salud, events.jsonl, alerts) | ✅ ~99% | + battery series without holes, Wi-Fi chart with time ranges, charger card |
 | 5. Live view (LAN + Tailscale) | ✅ ~90% | SD solid, multi-camera grid; 2K historically flaky |
-| 6. Local archive, 3-tier retention (Phases A+B) | ✅ 100% | `LOCAL_ARCHIVE_PLAN.md` |
+| 6. Local archive, 3-tier retention (Phases A+B) | ✅ 100% | [`LOCAL_ARCHIVE_PLAN.md`](plans/LOCAL_ARCHIVE_PLAN.md) |
 | 7. Self-healing / resilience | ✅ ~95% | camera power-cycle by smart plug (wedge → cycle in ~4 min), stall-kill, follows a camera that changed IP |
 | 8. Intelligence (on-device detection) | 🟡 ~60% | **Phase 1 shipped** (person/vehicle/animal label, badge, filter, backfill); Phases 2–3 open |
 | 9. Power resilience | 🟡 ~30% | NVR phone charges itself through a smart plug; camera + router still die with the mains |
-| 10. Multi-camera | ✅ ~90% | see `MULTICAMERA_ARCHITECTURE.md`; per-camera retention (B5) now optional |
-| —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~280 NVR test cases + mutation check, JVM tests, AppNav split done |
+| 10. Multi-camera | ✅ ~90% | see [`MULTICAMERA_ARCHITECTURE.md`](plans/MULTICAMERA_ARCHITECTURE.md); per-camera retention (B5) now optional |
+| —. Engineering hardening (tests, CI, structure) | ✅ ~75% | CI, ~325 NVR test cases + mutation check, JVM tests, AppNav split done |
 
 Overall: **~95% of the original vision.** What remains is qualitatively different from what was
 built — it is not more of the same.
@@ -52,7 +52,7 @@ changes how the work reads to anyone else — including a reviewer or an intervi
 
 The state at the 2026-08-02 audit: 73 commits, ~9.4k lines of Kotlin, ~1.3k of bash, **zero tests and
 zero CI**. As of 2026-10-22: **H1 (CI), H3 (AppNav split) and H4 (INCIDENTS.md) are done**, and
-**H2 is well under way** — ~280 NVR test cases across six suites (clip boundaries, wedge/power-cycle,
+**H2 is well under way** — ~325 NVR test cases across six suites (clip boundaries, wedge/power-cycle,
 watchdog recovery ladder, upload queue, camera relocation, phone charger), a mutation check that
 proves those suites actually fail when a fixed bug is reintroduced, and JVM tests over the app's pure
 logic. What H2 still lacks is anything ViewModel-shaped (see the blocker below).
@@ -109,7 +109,7 @@ proposed here, matching the existing `LiveScreen`/`PlayerScreen` files and keepi
 import churn. Verified as pure movement: the 4,578 code lines are identical before and after, except
 39 `private` declarations now shared across files, which became `internal`.
 
-### H4. `INCIDENTS.md` — ✅ done (written; the most valuable document in the repo)
+### H4. [`INCIDENTS.md`](INCIDENTS.md) — ✅ done (written; the most valuable document in the repo)
 
 The material already exists, scattered across project memory and commit messages. Collect it into one
 file, one entry per real incident, in a fixed shape: **symptom → hypotheses ruled out → root cause →
@@ -205,15 +205,15 @@ can't reach the plug, so keep a short daily "on" schedule in the plug's own app 
 
 A Tuya plug on the camera, driven locally (`termux/camera-power.py`, no cloud): when the camera wedges
 (pings, but serves no video on either channel) the NVR cuts its power and the **plug's own countdown**
-restores it, so a crashed NVR can never leave the camera unpowered. Guarded by a persisted gap and a
-daily cap, and by an identity check so it never cycles a different device that took the camera's IP.
+restores it, so a crashed NVR can never leave the camera unpowered. Guarded by a persisted gap that
+grows after six cycles in a day (it was a daily cap until 2026-12-24), and by an identity check so it never cycles a different device that took the camera's IP.
 In the week of 10-14 → 10-21 it resolved all three wedges unattended. On 2026-10-22 the trigger was
 tightened from 360 s to 240 s of silence (no self-clearing outage in 26 days lasted past 198 s), with
 the clock starting at the last segment the camera delivered — about 3 minutes less lost per wedge.
 The P2P reboot the vendor app uses was captured but can't be replayed (per-session tokens); the plug
 made that whole line of work unnecessary.
 
-### 4. Multi-camera — see `MULTICAMERA_ARCHITECTURE.md` — ✅ mostly done
+### 4. Multi-camera — see [`MULTICAMERA_ARCHITECTURE.md`](plans/MULTICAMERA_ARCHITECTURE.md) — ✅ mostly done
 
 The user owns 4 cameras; 2 have been connected (Camara2 is switched off from the app since 10-19).
 Shipped: per-camera telemetry and clip names, a FIFO upload queue across cameras, the `cameras.json`
@@ -226,7 +226,7 @@ is now on a **5 TB** Drive (~0 % used): one camera for 30 days is ~7 GB, and eve
 whole year would be ~350 GB. So on 2026-10-22 cloud retention went from 30 to **90 days**
 (`CLOUD_KEEP_DAYS` in the phone's `cloud.env`; local stays 7). Per-camera retention remains a
 nice-to-have, not a prerequisite for adding cameras. The **hard capacity
-limits** of this phone are in `MULTICAMERA_PLAN.md`.
+limits** of this phone are in [`MULTICAMERA_PLAN.md`](plans/MULTICAMERA_PLAN.md).
 
 ### 5. Mini PC / Frigate — re-evaluate in ~3 months, not now
 

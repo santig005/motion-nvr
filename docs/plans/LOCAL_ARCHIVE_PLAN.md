@@ -1,6 +1,7 @@
 # Local archive & tiered retention — design + implementation plan
 
-Status: **approved, not started.** Author handoff for a fresh implementation session.
+Status: **shipped** (phases A and B). Kept as the design record; it describes the app as it was before the
+work. One thing changed on the way: the catalog is a JSON store (`CatalogStore.kt`), not Room.
 
 ## Motivation
 
@@ -118,4 +119,4 @@ thumbnails), `data/OfflineStore.kt` (download/delete, auto-download modes), `dat
 metadata parsing), `MainViewModel.kt` (`load()`), `notify/NewClipsWorker.kt` (15-min poll +
 today-only auto-download), `ui/AppNav.kt` (clip list, Storage screen, player). NVR clip layout:
 `Cameras/<cam>/YYYY/MM/DD/mt_*.mp4` (+ `.jpg`), `metrics.csv` at the camera root. See
-`ARCHITECTURE.md`.
+[`ARCHITECTURE.md`](../ARCHITECTURE.md).

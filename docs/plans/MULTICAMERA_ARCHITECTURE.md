@@ -1,6 +1,7 @@
 # Multi-camera — architecture & feature plan (1…N cameras)
 
-Status: **design plan, written 2026-09-26.** Companion to `MULTICAMERA_PLAN.md` (which holds the
+Status: **mostly shipped** (see [`ROADMAP.md`](../ROADMAP.md), item 4). Written as a design plan on
+2026-09-26, kept for the reasoning. Companion to [`MULTICAMERA_PLAN.md`](MULTICAMERA_PLAN.md) (which holds the
 *requirements*, the three-state model, and the hardware capacity limits — all still valid). This doc
 is the *how*: the concrete back-end (NVR) and front-end (app) changes to support **1 to N cameras**
 cleanly, where cameras come and go (we may test with 2, drop to 1, and grow toward 4 later).
@@ -8,14 +9,14 @@ cleanly, where cameras come and go (we may test with 2, drop to 1, and grow towa
 ## What this session already validated (2026-09-26)
 
 - **Two cameras, both in 2K, are stable on the current phone** (Galaxy A03, Android 13): ~13 min with
-  no SUB fallback, Wi-Fi 0% loss, RAM ~1.4 GB free, Termux stable. cam2 = `192.168.101.23` (360p and
+  no SUB fallback, Wi-Fi 0% loss, RAM ~1.4 GB free, Termux stable. cam2 = `192.168.1.23` (360p and
   2K both verified).
 - **The real host limit was NOT RAM or battery — it was Android 12+'s phantom-process killer**, which
   kills an app's process tree past ~32 children. A second camera (each clip build = ffmpeg + ffprobe +
   thumbnail + awk) crossed it and killed all of Termux twice. Fixed persistently over ADB
   (`settings put global settings_enable_monitor_phantom_procs false` + `device_config
   max_phantom_processes` unlimited). **This is a prerequisite for N>1 and must be documented in the
-  provisioning steps** (see `_private/build-and-deploy.md` TODO).
+  provisioning steps** (see B6 below).
 
 The upshot: the binding constraints for growth are, in order, **(1) Android process/host limits →
 provisioning**, **(2) Google Drive quota → retention policy**, **(3) 2.4 GHz Wi-Fi contention →
@@ -70,7 +71,7 @@ reconciled before camera2's. At 4 cameras, a fresh clip on camera4 waits behind 
   catch it.
 - **One worker, bounded parallelism.** Keep a **single** drain worker using `rclone`'s own
   `--transfers` for in-flight parallelism. This preserves the existing hard-won protection against the
-  Drive 403 quota cascade (see the `project_investigation_2026_07_16` memory / 3-lane design) — many
+  Drive 403 quota cascade (see [`INCIDENTS.md`](../INCIDENTS.md) §2) — many
   independent rclone processes hammering Drive is exactly what caused it.
 - **Backstop stays.** Keep the periodic **self-heal full-tree scan** (already in `cloud-sync.sh`) as
   the correctness net for anything the queue missed (producer died before enqueue, marker lost,
@@ -88,7 +89,7 @@ clips ahead of me in global finalize order," not "sum of every earlier camera's 
 
 ### B1b. Stable device identity — survive a DHCP reshuffle (4 cameras + 4 plugs)
 
-The router (C-Data FD514GS1-R550) has **no DHCP reservation** feature, so after a Wi-Fi/router restart
+The router has **no DHCP reservation** feature, so after a Wi-Fi/router restart
 every device can re-lease a *different* IP. The system must map, with zero human help, **which IP is
 which camera** and **which plug reboots which camera**. Rule: **never key identity on IP.** Anchor each
 device to a stable ID and resolve its current IP at use time.
@@ -98,7 +99,7 @@ device to a stable ID and resolve its current IP at use time.
   discovery on 6666/6667) to learn the plug's *current* IP, reconnects, and saves it back to the file.
   N plugs each announce their own ID, so 4 plugs re-map themselves after a reshuffle. **Validated live
   2026-09-30** on a real reshuffle (.22 → .3).
-- **Cameras — IP-independent since 2026-09-30 (INCIDENTS.md §11).** Implemented differently from the
+- **Cameras — IP-independent since 2026-09-30 ([`INCIDENTS.md`](../INCIDENTS.md) §11).** Implemented differently from the
   MAC plan below: Android 13 denies Termux the ARP table (`ip neigh` → netlink bind denied;
   `/proc/net/arp` → permission denied), so identity is the **per-camera RTSP credential** instead.
   `camera-locate.py find` sweeps the /24 for port 554 and returns the single host whose authenticated
@@ -113,8 +114,8 @@ device to a stable ID and resolve its current IP at use time.
 - **Fix (camera analog of the plug's self-locate):** store each camera's **MAC** (stable) in `camN.env`
   and resolve MAC→current-IP at (re)connect via the ARP table / an active ping-sweep, then build the
   RTSP URL from the resolved IP. Confirm identity with the per-camera creds (wrong device → 401 →
-  re-resolve). AJCloud cameras also answer a P2P **LanSearch** (`f1 30` → device DID + IP; see the
-  `_private/captures` reverse-engineering) as an alternative discovery path. To verify on the phone:
+  re-resolve). AJCloud cameras also answer a P2P **LanSearch** (`f1 30` → device DID + IP; see [`INCIDENTS.md`](../INCIDENTS.md)
+  §5) as an alternative discovery path. To verify on the phone:
   ARP read without root — `ip neigh` works; `/proc/net/arp` was blocked in earlier tests, so use
   `ip neigh` (populate it first with a subnet ping-sweep).
 - **The pairing lives in one place, by stable IDs only.** Each `camN.env` carries: camera **MAC** +
@@ -181,12 +182,12 @@ not the appends but the *rewrites*: the keeper cap-trims `wifi.jsonl` and upsert
   cameras × K days = X GB — over quota in D days."
 - Consider **per-camera default quality**: a second camera defaults to 360p unless explicitly set to
   2K (RAM/Wi-Fi/quota headroom). This session showed 2K×2 works short-term; the nightly 2.4 GHz
-  congestion window (see memory) is the thing to watch over a full day.
+  congestion window is the thing to watch over a full day.
 
 ### B6. Provisioning (host limits) — must be written down
 
-The phantom-process-killer disable is now load-bearing for N>1 and is invisible until it bites. Add to
-`_private/build-and-deploy.md` and the boot checklist:
+The phantom-process-killer disable is now load-bearing for N>1 and is invisible until it bites. The
+commands, for the boot checklist:
 
 - `adb shell settings put global settings_enable_monitor_phantom_procs false`
 - `adb shell device_config set_sync_disabled_for_tests persistent`
@@ -219,7 +220,7 @@ The app is where "1 vs N" is currently a special case and shouldn't be. Grounded
 
 ### F3-live. Live multi-view (holistic 1/2/3/4 grid)
 
-Live view today is single-camera (LAN RTSP, + Tailscale remote — see `project_live_streaming_research`).
+Live view today is single-camera (LAN RTSP, + Tailscale remote).
 Add a **holistic live grid** that shows 1, 2, 3 or 4 cameras at once, layout adapting to the count
 (1 = full; 2 = split; 3–4 = 2×2). Design notes grounded in this project's constraints:
 
@@ -280,7 +281,7 @@ text), not app-local.
 - **Per-camera retention values** (B5) and whether the app exposes them or they stay NVR-side env.
 - **Second-camera default quality** (B5): 360p-by-default with 2K opt-in, given the quota/Wi-Fi walls?
 - **Permanent vs temporary intent** (from `MULTICAMERA_PLAN` Q8): a real 4-camera install moves the
-  NVR off this phone (see `ROADMAP.md` mini-PC step); 2 cameras are within reach on it.
+  NVR off this phone (see [`ROADMAP.md`](../ROADMAP.md) mini-PC step); 2 cameras are within reach on it.
 
 ## Code touchpoints
 
@@ -290,4 +291,5 @@ NVR: `termux/cloud-sync.sh` (fast-lane loop L127+, `classify_sync_err`, retentio
 App: `consumer-app/.../data/DriveClient.kt` (`listClips`, `uploadFavorites`, `fetchCameraHealth`) ·
 `consumer-app/.../data/Models.kt` (`Clip`, `ClipRecord`, `CameraHealth`) ·
 `consumer-app/.../ui/AppNav.kt` (`CameraStatusCard`, Storage screen, camera picker).
-See also `MULTICAMERA_PLAN.md` (requirements, three-state model, capacity) and `ARCHITECTURE.md`.
+See also [`MULTICAMERA_PLAN.md`](MULTICAMERA_PLAN.md) (requirements, three-state model, capacity) and
+[`ARCHITECTURE.md`](../ARCHITECTURE.md).
