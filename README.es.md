@@ -129,7 +129,7 @@ python3 termux/tests/test-phone-power.py
 bash termux/tests/mutation-check.sh     # reintroduce 51 errores ya corregidos, uno por uno; las pruebas deben detectarlos
 ```
 
-No necesitan cámara, celular ni red: son 325 verificaciones. El [CI](.github/workflows/ci.yml) las corre en
+No necesitan cámara, celular ni red: son 327 verificaciones. El [CI](.github/workflows/ci.yml) las corre en
 cada push, junto con la demo de arriba, la compilación de la app y 65 pruebas de JVM.
 
 ## Limitaciones

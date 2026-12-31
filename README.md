@@ -126,7 +126,7 @@ python3 termux/tests/test-phone-power.py
 bash termux/tests/mutation-check.sh     # puts 51 fixed bugs back, one by one; the tests must catch each
 ```
 
-They need no camera, phone or network: 325 checks in all. [CI](.github/workflows/ci.yml) runs them on
+They need no camera, phone or network: 327 checks in all. [CI](.github/workflows/ci.yml) runs them on
 every push, along with the demo above, the app build and 65 JVM tests.
 
 ## Limitations
